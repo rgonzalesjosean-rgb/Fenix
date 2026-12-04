@@ -10,6 +10,12 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ORDER_STATES = ["Pendiente", "En camino", "Entregado", "Cancelado"];
 
+const ORIGENES_PERMITIDOS = new Set([
+  "http://localhost:3000",
+  "https://flick-vest-broadness.ngrok-free.dev",
+  "https://fenix-sad6.onrender.com",
+]);
+
 function peruMonthRange(month) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? "")) return null;
   const [year, monthNumber] = month.split("-").map(Number);
@@ -79,11 +85,16 @@ async function deliveredTotals(db, riderId, start, end) {
     WHERE rider_id = ? AND status = 'Entregado' AND delivered_at IS NOT NULL
       AND delivered_at >= ? AND delivered_at < ?
   `, [riderId, start, end]);
-  const companyCents = rows.reduce((sum, row) => sum + Math.round(toCents(row.fee) * 0.2), 0);
+
+  const companyCents = rows.reduce(
+    (sum, row) => sum + Math.round(toCents(row.fee) * 0.2), 0,
+  );
   return {
     deliveredOrders: rows.length,
     companyCommission: fromCents(companyCents),
-    riderEarnings: fromCents(rows.reduce((sum, row) => sum + toCents(row.fee) - Math.round(toCents(row.fee) * 0.2), 0)),
+    riderEarnings: fromCents(rows.reduce(
+      (sum, row) => sum + toCents(row.fee) - Math.round(toCents(row.fee) * 0.2), 0,
+    )),
   };
 }
 
@@ -92,6 +103,7 @@ async function lifetimeRiderBalances(db, riderId) {
     SELECT fee, payment_method FROM orders
     WHERE rider_id = ? AND status = 'Entregado' AND delivered_at IS NOT NULL
   `, [riderId]);
+
   const balances = rows.reduce((totals, row) => {
     const feeCents = toCents(row.fee);
     const riderShare = feeCents - Math.round(feeCents * 0.2);
@@ -99,6 +111,7 @@ async function lifetimeRiderBalances(db, riderId) {
     if (row.payment_method === "Yape") totals.companyOwesRider += riderShare;
     return totals;
   }, { earnings: 0, companyOwesRider: 0 });
+
   return {
     earningsTotal: fromCents(balances.earnings),
     companyOwesRider: fromCents(balances.companyOwesRider),
@@ -112,9 +125,15 @@ async function companyBalance(db, riderId) {
       WHERE rider_id = ? AND status = 'Entregado'
         AND payment_method = 'Efectivo' AND delivered_at IS NOT NULL
     `, [riderId]),
-    db.get("SELECT COALESCE(SUM(amount), 0) AS total FROM rider_payments WHERE rider_id = ?", [riderId]),
+    db.get(
+      "SELECT COALESCE(SUM(amount), 0) AS total FROM rider_payments WHERE rider_id = ?",
+      [riderId],
+    ),
   ]);
-  const accruedCents = delivered.reduce((sum, row) => sum + Math.round(toCents(row.fee) * 0.2), 0);
+
+  const accruedCents = delivered.reduce(
+    (sum, row) => sum + Math.round(toCents(row.fee) * 0.2), 0,
+  );
   const paidCents = paid ? toCents(paid.total) : 0;
   return {
     accrued: fromCents(accruedCents),
@@ -126,15 +145,18 @@ async function companyBalance(db, riderId) {
 async function riderSummary(db, riderId, month) {
   const monthRange = peruMonthRange(month);
   if (!monthRange) return { error: "Selecciona un mes válido (AAAA-MM)." };
+
   const todayRange = peruTodayRange();
-  const [ordersToday, ordersMonth, deliveredToday, deliveredMonth, lifetime, balance] = await Promise.all([
-    countOrders(db, riderId, todayRange.start, todayRange.end),
-    countOrders(db, riderId, monthRange.start, monthRange.end),
-    deliveredTotals(db, riderId, todayRange.start, todayRange.end),
-    deliveredTotals(db, riderId, monthRange.start, monthRange.end),
-    lifetimeRiderBalances(db, riderId),
-    companyBalance(db, riderId),
-  ]);
+  const [ordersToday, ordersMonth, deliveredToday, deliveredMonth, lifetime, balance] =
+    await Promise.all([
+      countOrders(db, riderId, todayRange.start, todayRange.end),
+      countOrders(db, riderId, monthRange.start, monthRange.end),
+      deliveredTotals(db, riderId, todayRange.start, todayRange.end),
+      deliveredTotals(db, riderId, monthRange.start, monthRange.end),
+      lifetimeRiderBalances(db, riderId),
+      companyBalance(db, riderId),
+    ]);
+
   return {
     month,
     ordersToday,
@@ -169,7 +191,13 @@ function safeFilenamePart(value) {
 }
 
 function publicUser(user) {
-  return { id: user.id, username: user.username, name: user.name, role: user.role, active: Boolean(user.active) };
+  return {
+    id: user.id,
+    username: user.username,
+    name: user.name,
+    role: user.role,
+    active: Boolean(user.active),
+  };
 }
 
 async function orderById(db, id, user) {
@@ -182,10 +210,13 @@ async function orderById(db, id, user) {
 }
 
 function validateOrder(body, requireRider) {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return "Completa los datos del pedido.";
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return "Completa los datos del pedido.";
+  }
   const pickupPhone = body.pickupPhone ?? body.customerPhone;
   const deliveryPhone = body.deliveryPhone ?? body.customerPhone;
   const required = ["customerName", "pickupAddress", "deliveryAddress"];
+
   for (const field of required) {
     if (typeof body[field] !== "string" || !body[field].trim()) {
       return `Completa el campo ${field}.`;
@@ -228,7 +259,10 @@ async function buildReport(db, user, month, requestedRiderId) {
     riderId = user.id;
     riderName = user.name;
   } else if (requestedRiderId) {
-    const rider = await db.get("SELECT id, name FROM users WHERE id = ? AND role = 'rider'", [requestedRiderId]);
+    const rider = await db.get(
+      "SELECT id, name FROM users WHERE id = ? AND role = 'rider'",
+      [requestedRiderId],
+    );
     if (!rider) return { error: "El motorizado seleccionado no existe." };
     riderId = rider.id;
     riderName = rider.name;
@@ -248,17 +282,7 @@ async function buildReport(db, user, month, requestedRiderId) {
     state,
     rows.filter((row) => row.status === state).length,
   ]));
-  const resumen = [
-    { Concepto: "Total de pedidos registrados", Cantidad: rows.length, "Tarifa entregada (S/)": "" },
-    ...ORDER_STATES.map((state) => ({ Concepto: state, Cantidad: counts[state], "Tarifa entregada (S/)": "" })),
-    {
-      Concepto: "Suma de tarifas de pedidos entregados",
-      Cantidad: "",
-      "Tarifa entregada (S/)": rows
-        .filter((row) => row.status === "Entregado")
-        .reduce((sum, row) => sum + row.fee, 0),
-    },
-  ];
+
   const workbook = new ExcelJS.Workbook();
   const pedidos = workbook.addWorksheet("Pedidos");
   pedidos.columns = [
@@ -281,6 +305,7 @@ async function buildReport(db, user, month, requestedRiderId) {
     status: row.status,
     fee: row.fee,
   })));
+
   const resumenSheet = workbook.addWorksheet("Resumen");
   resumenSheet.columns = [
     { header: "Concepto", key: "concept", width: 42 },
@@ -302,6 +327,7 @@ async function buildReport(db, user, month, requestedRiderId) {
     sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF17181A" } };
     sheet.views = [{ state: "frozen", ySplit: 1 }];
   }
+
   const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
   return { buffer, filename: `FENIX_Pedidos_${safeFilenamePart(riderName)}_${month}.xlsx` };
 }
@@ -313,24 +339,29 @@ export function createApp({ db } = {}) {
   app.use(express.json({ limit: "32kb" }));
 
   app.use((req, res, next) => {
-    if (["POST", "PATCH", "DELETE"].includes(req.method) && req.headers.origin) {
-      const origin = new URL(req.headers.origin).origin;
-      if (!["http://localhost:3000", "https://flick-vest-broadness.ngrok-free.dev"].includes(origin)) {
-        return res.status(403).json({ error: "Origen de solicitud no permitido." });
-      }
+    const origin = req.get("origin");
+    if (
+      ["POST", "PATCH", "DELETE"].includes(req.method) &&
+      origin &&
+      !ORIGENES_PERMITIDOS.has(origin)
+    ) {
+      return res.status(403).json({ error: "Origen de solicitud no permitido." });
     }
     next();
   });
 
   app.use(async (req, res, next) => {
-    const token = req.cookies?.fenix_session ?? req.headers.cookie?.match(/(?:^|;\s*)fenix_session=([^;]+)/)?.[1];
+    const token = req.cookies?.fenix_session ??
+      req.headers.cookie?.match(/(?:^|;\s*)fenix_session=([^;]+)/)?.[1];
     if (!token) return next();
+
     const tokenHash = hashToken(decodeURIComponent(token));
     const session = await db.get(`
       SELECT s.expires_at, u.id, u.username, u.name, u.role, u.active
       FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?
     `, [tokenHash]);
+
     if (!session || session.expires_at <= Date.now() || !session.active) {
       await db.run("DELETE FROM sessions WHERE token_hash = ?", [tokenHash]);
       return next();
@@ -343,9 +374,12 @@ export function createApp({ db } = {}) {
   const requireAuth = (req, res, next) => req.user
     ? next()
     : res.status(401).json({ error: "Inicia sesión para continuar." });
+
   const requireAdmin = (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: "Inicia sesión para continuar." });
-    if (req.user.role !== "admin") return res.status(403).json({ error: "No tienes permiso para esta acción." });
+    if (req.user.role !== "admin") {
+      return res.status(403).json({ error: "No tienes permiso para esta acción." });
+    }
     next();
   };
 
@@ -354,13 +388,17 @@ export function createApp({ db } = {}) {
       const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
       const password = typeof req.body?.password === "string" ? req.body.password : "";
       const user = await db.get("SELECT * FROM users WHERE LOWER(username) = LOWER(?)", [username]);
+
       if (!user || !user.active || !(await verifyPassword(password, user.password_hash))) {
         return res.status(401).json({ error: "Usuario o contraseña incorrectos." });
       }
+
       const token = randomBytes(32).toString("base64url");
       const expiry = Date.now() + SESSION_TTL_MS;
-      await db.run("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
-        [hashToken(token), user.id, expiry]);
+      await db.run(
+        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+        [hashToken(token), user.id, expiry],
+      );
       res.cookie("fenix_session", token, {
         httpOnly: true,
         sameSite: "strict",
@@ -378,7 +416,9 @@ export function createApp({ db } = {}) {
 
   app.post("/api/logout", async (req, res) => {
     const token = req.headers.cookie?.match(/(?:^|;\s*)fenix_session=([^;]+)/)?.[1];
-    if (token) await db.run("DELETE FROM sessions WHERE token_hash = ?", [hashToken(decodeURIComponent(token))]);
+    if (token) {
+      await db.run("DELETE FROM sessions WHERE token_hash = ?", [hashToken(decodeURIComponent(token))]);
+    }
     res.clearCookie("fenix_session", { httpOnly: true, sameSite: "strict", path: "/" });
     res.json({ ok: true });
   });
@@ -393,7 +433,10 @@ export function createApp({ db } = {}) {
       }
       const issue = validatePasswordConfirmation(req.body?.newPassword, req.body?.confirmPassword);
       if (issue) return res.status(400).json({ error: issue });
-      const admin = await db.get("SELECT password_hash FROM users WHERE id = ? AND role = 'admin'", [req.user.id]);
+
+      const admin = await db.get(
+        "SELECT password_hash FROM users WHERE id = ? AND role = 'admin'", [req.user.id],
+      );
       if (!admin || !(await verifyPassword(currentPassword, admin.password_hash))) {
         return res.status(400).json({ error: "La contraseña actual es incorrecta." });
       }
@@ -408,7 +451,9 @@ export function createApp({ db } = {}) {
   });
 
   app.get("/api/riders", requireAdmin, async (req, res) => {
-    const riders = await db.all("SELECT id, username, name, active, created_at FROM users WHERE role = 'rider' ORDER BY name");
+    const riders = await db.all(
+      "SELECT id, username, name, active, created_at FROM users WHERE role = 'rider' ORDER BY name",
+    );
     const payments = await db.all("SELECT rider_id, amount FROM rider_payments");
     const commissionOrders = await db.all(`
       SELECT rider_id, fee FROM orders
@@ -437,7 +482,9 @@ export function createApp({ db } = {}) {
   });
 
   app.get("/api/summary", requireAuth, async (req, res) => {
-    if (req.user.role !== "rider") return res.status(403).json({ error: "Este resumen es solo para motorizados." });
+    if (req.user.role !== "rider") {
+      return res.status(403).json({ error: "Este resumen es solo para motorizados." });
+    }
     const summary = await riderSummary(db, req.user.id, req.query.month);
     if (summary.error) return res.status(400).json({ error: summary.error });
     res.json({ summary });
@@ -459,6 +506,7 @@ export function createApp({ db } = {}) {
   app.post("/api/riders/:id/payments", requireAdmin, async (req, res) => {
     const rider = await db.get("SELECT id FROM users WHERE id = ? AND role = 'rider'", [req.params.id]);
     if (!rider) return res.status(404).json({ error: "No se encontró el motorizado." });
+
     const amount = Number(req.body?.amount);
     const amountCents = toCents(amount);
     if (!Number.isFinite(amount) || amountCents <= 0 || Math.abs(amount * 100 - amountCents) > 1e-8) {
@@ -504,10 +552,15 @@ export function createApp({ db } = {}) {
         INSERT INTO users (username, name, password_hash, role, created_at)
         VALUES (?, ?, ?, 'rider', ?) RETURNING id
       `, [username.trim(), name.trim(), await hashPassword(password), new Date().toISOString()]);
-      const rider = await db.get("SELECT id, username, name, active, created_at FROM users WHERE id = ?", [result.lastInsertRowid]);
+      const rider = await db.get(
+        "SELECT id, username, name, active, created_at FROM users WHERE id = ?",
+        [result.lastInsertRowid],
+      );
       res.status(201).json({ rider });
     } catch (error) {
-      if (["SQLITE_CONSTRAINT_UNIQUE", "23505"].includes(error.code)) return res.status(409).json({ error: "Ese nombre de usuario ya está registrado." });
+      if (["SQLITE_CONSTRAINT_UNIQUE", "23505"].includes(error.code)) {
+        return res.status(409).json({ error: "Ese nombre de usuario ya está registrado." });
+      }
       next(error);
     }
   });
@@ -516,7 +569,9 @@ export function createApp({ db } = {}) {
     try {
       const issue = validatePasswordConfirmation(req.body?.newPassword, req.body?.confirmPassword);
       if (issue) return res.status(400).json({ error: issue });
-      const rider = await db.get("SELECT id FROM users WHERE id = ? AND role = 'rider'", [req.params.id]);
+      const rider = await db.get(
+        "SELECT id FROM users WHERE id = ? AND role = 'rider'", [req.params.id],
+      );
       if (!rider) return res.status(404).json({ error: "No se encontró el motorizado." });
       await db.run("UPDATE users SET password_hash = ? WHERE id = ? AND role = 'rider'",
         [await hashPassword(req.body.newPassword), req.params.id]);
@@ -529,8 +584,12 @@ export function createApp({ db } = {}) {
 
   app.patch("/api/riders/:id/active", requireAdmin, async (req, res) => {
     const active = req.body?.active;
-    if (typeof active !== "boolean") return res.status(400).json({ error: "Indica si la cuenta debe estar activa." });
-    const result = await db.run("UPDATE users SET active = ? WHERE id = ? AND role = 'rider'", [active, req.params.id]);
+    if (typeof active !== "boolean") {
+      return res.status(400).json({ error: "Indica si la cuenta debe estar activa." });
+    }
+    const result = await db.run(
+      "UPDATE users SET active = ? WHERE id = ? AND role = 'rider'", [active, req.params.id],
+    );
     if (!result.changes) return res.status(404).json({ error: "No se encontró el motorizado." });
     if (!active) await db.run("DELETE FROM sessions WHERE user_id = ?", [req.params.id]);
     res.json({ ok: true });
@@ -579,8 +638,12 @@ export function createApp({ db } = {}) {
     const issue = validateOrder(req.body, true);
     if (issue) return res.status(400).json({ error: issue });
     const riderId = Number(req.body.riderId);
-    const rider = await db.get("SELECT id FROM users WHERE id = ? AND role = 'rider' AND active = TRUE", [riderId]);
-    if (!rider) return res.status(400).json({ error: "El motorizado seleccionado no existe o está desactivado." });
+    const rider = await db.get(
+      "SELECT id FROM users WHERE id = ? AND role = 'rider' AND active = TRUE", [riderId],
+    );
+    if (!rider) {
+      return res.status(400).json({ error: "El motorizado seleccionado no existe o está desactivado." });
+    }
     const createdAt = new Date();
     const now = createdAt.toISOString();
     const monthKey = currentPeruMonth(createdAt);
@@ -595,10 +658,13 @@ export function createApp({ db } = {}) {
         reference, description, fee, rider_id, created_at, pickup_phone, delivery_phone, receipt_type)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING id
-    `, [code, req.body.customerName.trim(), (req.body.deliveryPhone ?? req.body.customerPhone).trim(), req.body.pickupAddress.trim(),
-      req.body.deliveryAddress.trim(), (req.body.reference ?? "").trim(), (req.body.description ?? "").trim(),
+    `, [
+      code, req.body.customerName.trim(), (req.body.deliveryPhone ?? req.body.customerPhone).trim(),
+      req.body.pickupAddress.trim(), req.body.deliveryAddress.trim(),
+      (req.body.reference ?? "").trim(), (req.body.description ?? "").trim(),
       Number(req.body.fee), riderId, now, (req.body.pickupPhone ?? req.body.customerPhone).trim(),
-      (req.body.deliveryPhone ?? req.body.customerPhone).trim(), req.body.receiptType ?? ""]);
+      (req.body.deliveryPhone ?? req.body.customerPhone).trim(), req.body.receiptType ?? "",
+    ]);
     res.status(201).json({ order: await orderById(db, result.lastInsertRowid, req.user) });
   });
 
@@ -627,7 +693,9 @@ export function createApp({ db } = {}) {
       SELECT id FROM users
       WHERE id = ? AND role = 'rider' AND (active = TRUE OR id = ?)
     `, [riderId, existing.rider_id]);
-    if (!rider) return res.status(400).json({ error: "El motorizado seleccionado no existe o está desactivado." });
+    if (!rider) {
+      return res.status(400).json({ error: "El motorizado seleccionado no existe o está desactivado." });
+    }
 
     const status = req.body.status;
     const paymentMethod = status === "Entregado" ? req.body.paymentMethod : null;
@@ -636,17 +704,22 @@ export function createApp({ db } = {}) {
         ? existing.delivered_at
         : new Date().toISOString()
       : null;
+
     await db.run(`
       UPDATE orders SET customer_name = ?, customer_phone = ?, pickup_address = ?,
         delivery_address = ?, reference = ?, description = ?, fee = ?, rider_id = ?,
         status = ?, delivered_at = ?, payment_method = ?, pickup_phone = ?,
         delivery_phone = ?, receipt_type = ?
       WHERE id = ?
-    `, [req.body.customerName.trim(), (req.body.deliveryPhone ?? req.body.customerPhone).trim(), req.body.pickupAddress.trim(),
-      req.body.deliveryAddress.trim(), (req.body.reference ?? "").trim(), (req.body.description ?? "").trim(),
+    `, [
+      req.body.customerName.trim(), (req.body.deliveryPhone ?? req.body.customerPhone).trim(),
+      req.body.pickupAddress.trim(), req.body.deliveryAddress.trim(),
+      (req.body.reference ?? "").trim(), (req.body.description ?? "").trim(),
       Number(req.body.fee), riderId, status, deliveredAt, paymentMethod,
-      (req.body.pickupPhone ?? req.body.customerPhone).trim(), (req.body.deliveryPhone ?? req.body.customerPhone).trim(),
-      req.body.receiptType ?? "", req.params.id]);
+      (req.body.pickupPhone ?? req.body.customerPhone).trim(),
+      (req.body.deliveryPhone ?? req.body.customerPhone).trim(),
+      req.body.receiptType ?? "", req.params.id,
+    ]);
     res.json({ order: await orderById(db, req.params.id, req.user) });
   });
 
@@ -658,17 +731,24 @@ export function createApp({ db } = {}) {
 
   app.patch("/api/orders/:id/assign", requireAdmin, async (req, res) => {
     const riderId = Number(req.body?.riderId);
-    const rider = await db.get("SELECT id FROM users WHERE id = ? AND role = 'rider' AND active = TRUE", [riderId]);
-    if (!rider) return res.status(400).json({ error: "El motorizado seleccionado no existe o está desactivado." });
+    const rider = await db.get(
+      "SELECT id FROM users WHERE id = ? AND role = 'rider' AND active = TRUE", [riderId],
+    );
+    if (!rider) {
+      return res.status(400).json({ error: "El motorizado seleccionado no existe o está desactivado." });
+    }
     const result = await db.run("UPDATE orders SET rider_id = ? WHERE id = ?", [riderId, req.params.id]);
     if (!result.changes) return res.status(404).json({ error: "No se encontró el pedido." });
     res.json({ order: await orderById(db, req.params.id, req.user) });
   });
 
   app.patch("/api/orders/:id/status", requireAuth, async (req, res) => {
-    if (!ORDER_STATES.includes(req.body?.status)) return res.status(400).json({ error: "Selecciona un estado válido." });
+    if (!ORDER_STATES.includes(req.body?.status)) {
+      return res.status(400).json({ error: "Selecciona un estado válido." });
+    }
     const existing = await orderById(db, req.params.id, req.user);
     if (!existing) return res.status(404).json({ error: "No se encontró el pedido." });
+
     let paymentMethod = existing.payment_method;
     if (req.body.status === "Entregado") {
       if (!paymentMethod && !["Yape", "Efectivo"].includes(req.body.paymentMethod)) {
@@ -690,7 +770,9 @@ export function createApp({ db } = {}) {
   app.get("/api/reports/monthly", requireAuth, async (req, res) => {
     const report = await buildReport(db, req.user, req.query.month, req.query.riderId);
     if (report.error) return res.status(400).json({ error: report.error });
-    if (report.empty) return res.status(404).json({ error: "No hay pedidos registrados para el mes seleccionado." });
+    if (report.empty) {
+      return res.status(404).json({ error: "No hay pedidos registrados para el mes seleccionado." });
+    }
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", `attachment; filename="${report.filename}"`);
     res.send(report.buffer);
@@ -710,7 +792,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const port = Number(process.env.PORT ?? 3000);
   openDatabase().then((db) => {
     const app = createApp({ db });
-    const server = app.listen(port, () => console.log(`FENIX Delivery disponible en http://localhost:${port}`));
+    const server = app.listen(port, () => {
+      console.log(`FENIX Delivery disponible en http://localhost:${port}`);
+    });
     const shutdown = () => server.close(async () => {
       await db.close();
       process.exit(0);
