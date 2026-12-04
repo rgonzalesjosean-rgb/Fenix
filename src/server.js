@@ -197,6 +197,7 @@ function publicUser(user) {
     name: user.name,
     role: user.role,
     active: Boolean(user.active),
+    created_at: user.created_at,
   };
 }
 
@@ -357,7 +358,7 @@ export function createApp({ db } = {}) {
 
     const tokenHash = hashToken(decodeURIComponent(token));
     const session = await db.get(`
-      SELECT s.expires_at, u.id, u.username, u.name, u.role, u.active
+      SELECT s.expires_at, u.id, u.username, u.name, u.role, u.active, u.created_at
       FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?
     `, [tokenHash]);
@@ -578,6 +579,30 @@ export function createApp({ db } = {}) {
       await db.run("DELETE FROM sessions WHERE user_id = ?", [req.params.id]);
       res.json({ message: "La contraseña del motorizado se actualizó y sus sesiones se cerraron." });
     } catch (error) {
+      next(error);
+    }
+  });
+
+  app.delete("/api/riders/:id", requireAdmin, async (req, res, next) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) {
+      return res.status(400).json({ error: "El identificador del motorizado no es válido." });
+    }
+    const historyError = "No se puede eliminar esta cuenta porque tiene pedidos o abonos asociados. Su historial debe conservarse.";
+    try {
+      const rider = await db.get("SELECT id FROM users WHERE id = ? AND role = 'rider'", [id]);
+      if (!rider) return res.status(404).json({ error: "No se encontró el motorizado." });
+      const result = await db.run(`
+        DELETE FROM users WHERE id = ? AND role = 'rider'
+          AND NOT EXISTS (SELECT 1 FROM orders WHERE rider_id = users.id)
+          AND NOT EXISTS (SELECT 1 FROM rider_payments WHERE rider_id = users.id OR created_by = users.id)
+      `, [id]);
+      if (!result.changes) return res.status(409).json({ error: historyError });
+      res.json({ message: "Cuenta de motorizado eliminada." });
+    } catch (error) {
+      if (["SQLITE_CONSTRAINT_FOREIGNKEY", "23503"].includes(error.code)) {
+        return res.status(409).json({ error: historyError });
+      }
       next(error);
     }
   });

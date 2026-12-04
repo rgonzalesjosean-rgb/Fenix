@@ -1,4 +1,4 @@
-import { createWhatsAppUrl } from "./whatsapp.js";
+import { createWhatsAppUrl, orderStatusIcon } from "./whatsapp.js";
 
 const app = document.querySelector("#app");
 const state = {
@@ -13,6 +13,9 @@ const state = {
   summaryMonth: null,
   paymentRiderId: null,
   paymentHistory: [],
+  riderPasswords: {},
+  ownPassword: null,
+  riderSummary: null,
 };
 
 const escapeHtml = (value = "") => String(value).replace(/[&<>"']/g, (char) => ({
@@ -38,6 +41,7 @@ const dateTime = (value) => value
   ? new Intl.DateTimeFormat("es-PE", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Lima" }).format(new Date(value))
   : "—";
 const soles = (value) => `S/ ${Number(value ?? 0).toFixed(2)}`;
+const comandaIcon = (icon) => `<i class="comanda-icon" aria-hidden="true">${icon}</i>`;
 
 async function api(url, options = {}) {
   const response = await fetch(url, {
@@ -77,7 +81,7 @@ function showLogin() {
       <section class="login-form-wrap">
         <form class="login-card" id="login-form">
           <div class="brand-lockup"><img src="/fenix-logo.png" alt="FENIX Delivery"></div>
-          <h2>Bienvenido</h2><p>Ingresa a tu cuenta para continuar.</p>
+          <h2>Bienvenido</h2><p>Ingresa con tu cuenta de administrador o motorizado.</p>
           <div class="field"><label for="username">Usuario</label><input id="username" name="username" autocomplete="username" required autofocus placeholder="Tu usuario"></div>
           <div class="field"><label for="password">Contraseña</label><input id="password" name="password" type="password" autocomplete="current-password" required placeholder="Tu contraseña"></div>
           <button class="btn btn-primary btn-block" type="submit">Iniciar sesión <span aria-hidden="true">→</span></button>
@@ -113,6 +117,17 @@ async function login(event) {
     const data = Object.fromEntries(new FormData(event.currentTarget));
     const response = await api("/api/login", { method: "POST", body: JSON.stringify(data) });
     state.user = (await response.json()).user;
+    state.ownPassword = state.user.role === "rider" ? data.password : null;
+    state.riderPasswords = {};
+    state.riders = [];
+    state.orders = [];
+    state.riderSummary = null;
+    state.filters = {};
+    state.paymentRiderId = null;
+    state.paymentHistory = [];
+    state.modal = null;
+    state.editingOrder = false;
+    state.passwordDialog = null;
     state.page = "home";
     await render();
   } catch (error) {
@@ -126,6 +141,7 @@ function navItems() {
   return [
     ["home", "Inicio"],
     ["orders", state.user.role === "rider" ? "Mis pedidos" : "Pedidos"],
+    ...(state.user.role === "rider" ? [["account", "Mi cuenta"]] : []),
     ...(state.user.role === "admin" ? [["new-order", "Registrar pedido"]] : []),
     ...(state.user.role === "admin" ? [["riders", "Motorizados"]] : []),
   ];
@@ -134,12 +150,12 @@ function navItems() {
 async function render() {
   if (!state.user) return showLogin();
   try {
-    if (state.user.role === "rider" && state.page === "new-order") state.page = "home";
+    if (state.user.role === "rider" && !["home", "orders", "account"].includes(state.page)) state.page = "home";
     if (state.user.role === "admin") {
       state.riders = (await (await api("/api/riders")).json()).riders;
     }
     if ((state.page === "home" && state.user.role === "admin") || state.page === "orders") await loadOrders();
-    if (state.page === "home" && state.user.role === "rider") {
+    if (["home", "account"].includes(state.page) && state.user.role === "rider") {
       const params = new URLSearchParams({ month: state.summaryMonth });
       state.riderSummary = (await (await api(`/api/summary?${params}`)).json()).summary;
     }
@@ -176,8 +192,9 @@ function pageHeading(title, description, action = "") {
 }
 
 function renderPage() {
+  if (state.page === "account" && state.user.role === "rider") return renderOwnAccount();
   if (state.page === "new-order" && state.user.role === "admin") return renderOrderForm();
-  if (state.page === "riders") return renderRiders();
+  if (state.page === "riders" && state.user.role === "admin") return renderRiders();
   if (state.page === "orders") return renderOrdersPage();
   return renderHome();
 }
@@ -222,7 +239,41 @@ function renderRiderAccountCard(rider) {
       <div><span>Cuenta creada</span><strong>${dateTime(rider.created_at)}</strong></div>
       <div><span>Debe a empresa</span><strong>${soles(rider.company_due)}</strong></div>
     </div>
+    ${renderRiderAccountDetails(rider)}
   </article>`;
+}
+
+function renderRiderAccountDetails(rider) {
+  const admin = state.user.role === "admin";
+  const ownAccount = state.user.role === "rider" && String(rider.id) === String(state.user.id);
+  if (!admin && !ownAccount) return "";
+  const password = ownAccount ? state.ownPassword : state.riderPasswords[String(rider.id)];
+  const passwordNote = ownAccount
+    ? "No disponible después de recargar. Vuelve a iniciar sesión para visualizarla."
+    : "Usa Cambiar clave para establecer una nueva y verla en esta sesión.";
+  return `<details class="rider-account-access"${ownAccount ? " open" : ""}><summary>${ownAccount ? "Detalles de mi cuenta" : "Ver datos de la cuenta"}</summary>
+    <dl class="rider-account-data">
+      <div><dt>Nombre</dt><dd>${escapeHtml(rider.name)}</dd></div>
+      <div><dt>Usuario</dt><dd>${escapeHtml(rider.username)}</dd></div>
+      <div><dt>Rol</dt><dd>Motorizado</dd></div>
+      <div><dt>Estado</dt><dd>${rider.active ? "Activo" : "Desactivado"}</dd></div>
+      <div><dt>Cuenta creada</dt><dd>${dateTime(rider.created_at)}</dd></div>
+      <div><dt>Pendiente a empresa</dt><dd>${soles(rider.company_due)}</dd></div>
+      <div><dt>Contraseña</dt><dd>${password ? `<code>${escapeHtml(password)}</code><small>Disponible hasta recargar o cerrar esta sesión.</small>` : `<strong>${ownAccount ? "Protegida" : "No recuperable"}</strong><small>${passwordNote}</small>`}</dd></div>
+    </dl>
+    ${admin ? `<button class="btn btn-outline btn-small" data-action="change-rider-password" data-id="${rider.id}" data-name="${escapeHtml(rider.name)}">Cambiar clave</button>` : ""}
+  </details>`;
+}
+
+function renderOwnAccount() {
+  const rider = { ...state.user, company_due: state.riderSummary.companyDue };
+  return `${pageHeading("Mi cuenta", "Consulta los datos de tu cuenta de motorizado.")}
+    <section class="panel" aria-label="Datos de mi cuenta">${renderRiderAccountDetails(rider)}</section>`;
+}
+
+function renderRiderRow(rider) {
+  return `<div class="rider-row"><div class="rider-info"><div class="avatar">${escapeHtml(rider.name.trim().slice(0, 1).toUpperCase())}</div><div><strong>${escapeHtml(rider.name)} <span class="rider-state ${rider.active ? "active" : "inactive"}">${rider.active ? "Activo" : "Desactivado"}</span></strong><span>@${escapeHtml(rider.username)} · Pendiente a empresa: ${soles(rider.company_due)}</span>${renderRiderAccountDetails(rider)}</div></div>
+    <div class="rider-actions"><button class="btn btn-outline btn-small" data-action="show-payment" data-id="${rider.id}">Abonos</button><button class="btn btn-danger btn-small" data-action="delete-rider" data-id="${rider.id}" data-name="${escapeHtml(rider.name)}">Eliminar</button></div></div>`;
 }
 
 function renderRiderHome() {
@@ -279,9 +330,9 @@ function renderOrdersPage() {
 
 function renderOrderCard(order) {
   return `<article class="order-card">
-    <div><div class="order-code">${escapeHtml(order.code)}</div><h3>${escapeHtml(order.customer_name)}</h3><p>${dateTime(order.created_at)} · ${state.user.role === "admin" ? `Motorizado: ${escapeHtml(order.rider_name)}` : escapeHtml(order.delivery_phone || order.customer_phone)}</p></div>
-    <div class="order-place"><span><b>Recojo</b> · ${escapeHtml(order.pickup_address)}</span><span><b>Entrega</b> · ${escapeHtml(order.delivery_address)}</span><span><b>Pago</b> · ${paymentBadge(order)}</span></div>
-    <div><span class="status status-${statusClass(order.status)}">${escapeHtml(order.status)}</span><div class="order-price" style="margin-top:8px">S/ ${Number(order.fee).toFixed(2)}</div></div>
+    <div><div class="order-code">${comandaIcon("🆔")} ${escapeHtml(order.code)}</div><h3>${comandaIcon("👤")} ${escapeHtml(order.customer_name)}</h3><p>${comandaIcon("📅")} ${dateTime(order.created_at)}<br>${state.user.role === "admin" ? `${comandaIcon("🏍️")} Motorizado: ${escapeHtml(order.rider_name)}` : `${comandaIcon("📱")} ${escapeHtml(order.delivery_phone || order.customer_phone)}`}</p></div>
+    <div class="order-place"><span><b>${comandaIcon("📍")} Recojo</b> · ${escapeHtml(order.pickup_address)}</span><span><b>${comandaIcon("🏠")} Entrega</b> · ${escapeHtml(order.delivery_address)}</span><span><b>${comandaIcon("💳")} Pago</b> · ${paymentBadge(order)}</span></div>
+    <div><span class="status status-${statusClass(order.status)}">${comandaIcon(orderStatusIcon(order.status))} ${escapeHtml(order.status)}</span><div class="order-price" style="margin-top:8px">${comandaIcon("💵")} S/ ${Number(order.fee).toFixed(2)}</div></div>
     <div class="order-actions"><button class="btn btn-outline btn-small" data-action="details" data-id="${order.id}">Ver detalle</button></div>
   </article>`;
 }
@@ -313,7 +364,7 @@ function renderOrderForm() {
 function renderRiders() {
   const paymentRider = state.riders.find((rider) => String(rider.id) === String(state.paymentRiderId));
   return `${pageHeading("Motorizados", "Administra las cuentas que pueden recibir pedidos.", `<button class="btn btn-primary" data-action="show-rider-form">＋ Nueva cuenta</button>`)}
-    <section class="panel"><div id="rider-form-container"></div><div class="rider-list">${state.riders.length ? state.riders.map((rider) => `<div class="rider-row"><div class="rider-info"><div class="avatar">${escapeHtml(rider.name.trim().slice(0, 1).toUpperCase())}</div><div><strong>${escapeHtml(rider.name)} <span class="rider-state ${rider.active ? "active" : "inactive"}">${rider.active ? "Activo" : "Desactivado"}</span></strong><span>@${escapeHtml(rider.username)} · Pendiente a empresa: ${soles(rider.company_due)}</span></div></div><div class="rider-actions"><button class="btn btn-outline btn-small" data-action="show-payment" data-id="${rider.id}">Abonos</button><button class="btn btn-outline btn-small" data-action="change-rider-password" data-id="${rider.id}" data-name="${escapeHtml(rider.name)}">Cambiar clave</button><button class="btn ${rider.active ? "btn-danger" : "btn-outline"} btn-small" data-action="toggle-rider" data-id="${rider.id}" data-active="${!rider.active}">${rider.active ? "Desactivar" : "Reactivar"}</button></div></div>`).join("") : `<div class="empty-state"><strong>Aún no hay motorizados</strong>Crea una cuenta para empezar a asignar pedidos.</div>`}</div></section>
+    <section class="panel"><div id="rider-form-container"></div><div class="rider-list">${state.riders.length ? state.riders.map(renderRiderRow).join("") : `<div class="empty-state"><strong>Aún no hay motorizados</strong>Crea una cuenta para empezar a asignar pedidos.</div>`}</div></section>
     ${paymentRider ? renderPaymentPanel(paymentRider) : ""}`;
 }
 
@@ -359,17 +410,17 @@ function renderModal() {
   const order = state.modal;
   const admin = state.user.role === "admin";
   if (admin && state.editingOrder) return renderOrderEditModal(order);
-  return `<div class="modal-backdrop" data-action="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-    <div class="modal-header"><div><div class="order-code">${escapeHtml(order.code)}</div><h2 id="modal-title">${escapeHtml(order.customer_name)}</h2><p>Registrado ${dateTime(order.created_at)}</p></div><button class="icon-button" data-action="close-modal" aria-label="Cerrar">×</button></div>
+  return `<div class="modal-backdrop" data-action="backdrop"><section class="modal comanda-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-header"><div><div class="order-code">${comandaIcon("🆔")} ${escapeHtml(order.code)}</div><h2 id="modal-title">${comandaIcon("👤")} ${escapeHtml(order.customer_name)}</h2><p>${comandaIcon("📅")} Registrado ${dateTime(order.created_at)}</p></div><button class="icon-button" data-action="close-modal" aria-label="Cerrar">×</button></div>
     <div class="detail-grid">
-      <div class="detail-item"><span>Teléfono de compra/recojo</span><strong>${escapeHtml(order.pickup_phone || order.customer_phone)}</strong></div><div class="detail-item"><span>Teléfono de entrega</span><strong>${escapeHtml(order.delivery_phone || order.customer_phone)}</strong></div>
-      <div class="detail-item"><span>Dirección de recojo</span><strong>${escapeHtml(order.pickup_address)}</strong></div><div class="detail-item"><span>Dirección de entrega</span><strong>${escapeHtml(order.delivery_address)}</strong></div>
-      <div class="detail-item"><span>Comprobante de compra</span><strong>${escapeHtml(order.receipt_type || "Sin especificar")}</strong></div><div class="detail-item"><span>Tarifa</span><strong>S/ ${Number(order.fee).toFixed(2)}</strong></div>
-      <div class="detail-item"><span>Referencia</span><strong>${escapeHtml(order.reference || "Sin referencia")}</strong></div><div class="detail-item"><span>Motorizado</span><strong>${escapeHtml(order.rider_name)}</strong></div>
-      <div class="detail-item full"><span>Descripción</span><strong>${escapeHtml(order.description || "Sin descripción")}</strong></div>
-      <div class="detail-item"><span>Forma de pago</span><strong>${paymentBadge(order)}</strong></div>
-      <div class="detail-item"><span>Estado actual</span><strong><span class="status status-${statusClass(order.status)}">${escapeHtml(order.status)}</span></strong></div>
-      <div class="detail-item"><span>Entregado</span><strong>${dateTime(order.delivered_at)}</strong></div>
+      <div class="detail-item"><span>${comandaIcon("📞")} Teléfono de compra/recojo</span><strong>${escapeHtml(order.pickup_phone || order.customer_phone)}</strong></div><div class="detail-item"><span>${comandaIcon("📱")} Teléfono de entrega</span><strong>${escapeHtml(order.delivery_phone || order.customer_phone)}</strong></div>
+      <div class="detail-item"><span>${comandaIcon("📍")} Dirección de recojo</span><strong>${escapeHtml(order.pickup_address)}</strong></div><div class="detail-item"><span>${comandaIcon("🏠")} Dirección de entrega</span><strong>${escapeHtml(order.delivery_address)}</strong></div>
+      <div class="detail-item"><span>${comandaIcon("🧾")} Comprobante de compra</span><strong>${escapeHtml(order.receipt_type || "Sin especificar")}</strong></div><div class="detail-item"><span>${comandaIcon("💵")} Tarifa</span><strong>S/ ${Number(order.fee).toFixed(2)}</strong></div>
+      <div class="detail-item"><span>${comandaIcon("🚩")} Referencia</span><strong>${escapeHtml(order.reference || "Sin referencia")}</strong></div><div class="detail-item"><span>${comandaIcon("🏍️")} Motorizado</span><strong>${escapeHtml(order.rider_name)}</strong></div>
+      <div class="detail-item full"><span>${comandaIcon("📝")} Descripción</span><strong>${escapeHtml(order.description || "Sin descripción")}</strong></div>
+      <div class="detail-item"><span>${comandaIcon("💳")} Forma de pago</span><strong>${paymentBadge(order)}</strong></div>
+      <div class="detail-item"><span>Estado actual</span><strong><span class="status status-${statusClass(order.status)}">${comandaIcon(orderStatusIcon(order.status))} ${escapeHtml(order.status)}</span></strong></div>
+      <div class="detail-item"><span>${comandaIcon("🕐")} Entregado</span><strong>${dateTime(order.delivered_at)}</strong></div>
     </div>
     ${admin ? `<div class="modal-actions"><button class="btn btn-outline" data-action="close-modal">Cerrar</button><div class="modal-actions-right"><button class="btn btn-primary" data-action="edit-order">Editar pedido</button><button class="btn btn-danger" data-action="delete-order">Eliminar pedido</button><button class="btn btn-dark" data-action="share">Compartir por WhatsApp</button></div></div>` : `
       <div class="field"><label for="detail-status">Estado del pedido</label><select id="detail-status">${["Pendiente", "En camino", "Entregado", "Cancelado"].map((status) => `<option${order.status === status ? " selected" : ""}>${status}</option>`).join("")}</select></div>
@@ -437,7 +488,7 @@ function attachPageEvents() {
       document.querySelector("#rider-form-container").innerHTML = "";
     });
   });
-  app.querySelectorAll('[data-action="toggle-rider"]').forEach((button) => button.addEventListener("click", () => toggleRider(button)));
+  app.querySelectorAll('[data-action="delete-rider"]').forEach((button) => button.addEventListener("click", () => deleteRider(button)));
   app.querySelectorAll('[data-action="show-payment"]').forEach((button) => button.addEventListener("click", () => showPayments(button.dataset.id)));
   app.querySelector('[data-action="hide-payment"]')?.addEventListener("click", async () => {
     state.paymentRiderId = null;
@@ -530,7 +581,8 @@ async function createRider(event) {
   button.disabled = true;
   try {
     const data = Object.fromEntries(new FormData(event.currentTarget));
-    await api("/api/riders", { method: "POST", body: JSON.stringify(data) });
+    const result = await (await api("/api/riders", { method: "POST", body: JSON.stringify(data) })).json();
+    state.riderPasswords[String(result.rider.id)] = data.password;
     toast("Cuenta de motorizado creada correctamente.");
     await render();
   } catch (error) {
@@ -571,15 +623,22 @@ async function createPayment(event) {
   }
 }
 
-async function toggleRider(button) {
-  const active = button.dataset.active === "true";
-  const label = active ? "reactivar" : "desactivar";
-  if (!window.confirm(`¿Deseas ${label} esta cuenta?`)) return;
+async function deleteRider(button) {
+  if (!window.confirm(`¿Eliminar definitivamente la cuenta de ${button.dataset.name}? Solo se puede eliminar si no tiene pedidos ni abonos asociados.`)) return;
+  button.disabled = true;
   try {
-    await api(`/api/riders/${button.dataset.id}/active`, { method: "PATCH", body: JSON.stringify({ active }) });
-    toast(active ? "Cuenta reactivada." : "Cuenta desactivada. Sus sesiones activas se cerraron.");
+    const result = await (await api(`/api/riders/${button.dataset.id}`, { method: "DELETE" })).json();
+    delete state.riderPasswords[String(button.dataset.id)];
+    if (String(state.paymentRiderId) === String(button.dataset.id)) {
+      state.paymentRiderId = null;
+      state.paymentHistory = [];
+    }
+    toast(result.message);
     await render();
-  } catch (error) { toast(error.message, true); }
+  } catch (error) {
+    toast(error.message, true);
+    button.disabled = false;
+  }
 }
 
 async function openOrder(id) {
@@ -659,6 +718,7 @@ async function submitPasswordChange(event) {
   const url = isSelf ? "/api/account/password" : `/api/riders/${state.passwordDialog.id}/password`;
   try {
     const result = await (await api(url, { method: "PATCH", body: JSON.stringify(body) })).json();
+    if (!isSelf) state.riderPasswords[String(state.passwordDialog.id)] = data.newPassword;
     state.passwordDialog = null;
     toast(result.message);
     await render();
@@ -715,7 +775,9 @@ async function deleteOrder() {
 }
 
 function shareOrder() {
-  window.open(createWhatsAppUrl(state.modal), "_blank", "noopener,noreferrer");
+  const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  window.open(createWhatsAppUrl(state.modal, { mobile }), "_blank", "noopener,noreferrer");
 }
 
 async function downloadReport() {
@@ -755,6 +817,13 @@ async function logout() {
     state.modal = null;
     state.editingOrder = false;
     state.passwordDialog = null;
+    state.riderPasswords = {};
+    state.ownPassword = null;
+    state.riders = [];
+    state.orders = [];
+    state.riderSummary = null;
+    state.paymentRiderId = null;
+    state.paymentHistory = [];
     showLogin();
   } catch (error) { toast(error.message, true); }
 }

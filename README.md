@@ -31,7 +31,7 @@ docker compose ps
 ```powershell
 $env:ADMIN_USERNAME = "admin"
 $env:ADMIN_NAME = "Administrador"
-$env:ADMIN_PASSWORD = "Reemplaza-por-una-clave-larga-2026!"
+$env:ADMIN_PASSWORD = "Admin123"
 docker compose exec -e "ADMIN_USERNAME=$env:ADMIN_USERNAME" -e "ADMIN_NAME=$env:ADMIN_NAME" -e "ADMIN_PASSWORD=$env:ADMIN_PASSWORD" app npm run create-admin
 Remove-Item Env:ADMIN_USERNAME,Env:ADMIN_NAME,Env:ADMIN_PASSWORD
 ```

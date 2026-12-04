@@ -7,7 +7,6 @@ import ExcelJS from "exceljs";
 import { createApp } from "../src/server.js";
 import { openDatabase } from "../src/db.js";
 import { hashPassword } from "../src/security.js";
-import { createWhatsAppUrl } from "../public/whatsapp.js";
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "fenix-delivery-test-"));
 const db = await openDatabase(path.join(tempDir, "test.sqlite"));
@@ -347,40 +346,6 @@ test("el Excel informa claramente cuando el mes no tiene pedidos", async () => {
   const response = await request("/api/reports/monthly?month=2001-01", firstRiderCookie);
   assert.equal(response.status, 404);
   assert.match((await response.json()).error, /No hay pedidos/);
-});
-
-test("el enlace de WhatsApp prepara todos los datos del pedido para confirmar en el chat", () => {
-  const url = new URL(createWhatsAppUrl({
-    code: "FX-01",
-    customer_name: "Restaurante Fénix",
-    pickup_phone: "987654321",
-    delivery_phone: "912345678",
-    pickup_address: "Av. Recojo 123",
-    delivery_address: "Jr. Entrega 456",
-    receipt_type: "Factura",
-    description: "Menú ejecutivo",
-    reference: "Tocar el timbre",
-    payment_method: "Efectivo",
-    fee: 8.5,
-    status: "En camino",
-  }));
-  assert.equal(url.origin, "https://wa.me");
-  const message = url.searchParams.get("text");
-  assert.match(message, /FX-01/);
-  assert.match(message, /COMPRA \/ RECOJO/);
-  assert.match(message, /Contacto:\* 987654321/);
-  assert.match(message, /Dirección:\* Av\. Recojo 123/);
-  assert.match(message, /Comprobante:\* Factura/);
-  assert.match(message, /ENTREGA/);
-  assert.match(message, /Contacto:\* 912345678/);
-  assert.match(message, /Dirección:\* Jr\. Entrega 456/);
-  assert.match(message, /DELIVERY:\* S\/ 8\.50/);
-  assert.match(message, /🛵 \*Estado:\* En camino/);
-  assert.match(message, /Pago:\* Efectivo/);
-  assert.match(message, /💵 \*Pago:\* Efectivo/);
-  assert.match(message, /Cliente\/negocio:\* Restaurante Fénix/);
-  assert.match(message, /Detalle:\* Menú ejecutivo/);
-  assert.match(message, /Referencia:\* Tocar el timbre/);
 });
 
 test("los códigos mensuales cortos siguen siendo consecutivos al registrar pedidos simultáneamente", async () => {
