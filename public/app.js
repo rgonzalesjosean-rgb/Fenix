@@ -1,0 +1,772 @@
+import { createWhatsAppUrl } from "./whatsapp.js";
+
+const app = document.querySelector("#app");
+const state = {
+  user: null,
+  page: "home",
+  riders: [],
+  orders: [],
+  modal: null,
+  editingOrder: false,
+  passwordDialog: null,
+  filters: {},
+  summaryMonth: null,
+  paymentRiderId: null,
+  paymentHistory: [],
+};
+
+const escapeHtml = (value = "") => String(value).replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[char]));
+const statusClass = (status) => ({
+  "Pendiente": "pendiente",
+  "En camino": "en-camino",
+  "Entregado": "entregado",
+  "Cancelado": "cancelado",
+}[status] ?? "pendiente");
+const paymentBadge = (order) => {
+  const method = order.payment_method;
+  const label = method || (order.status === "Entregado" ? "Pendiente de registrar" : "Por definir");
+  const color = method === "Yape" ? "yape" : method === "Efectivo" ? "cash" : "pending";
+  return `<span class="payment-badge payment-${color}">${escapeHtml(label)}</span>`;
+};
+const peruMonth = () => new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Lima", year: "numeric", month: "2-digit",
+}).format(new Date());
+state.summaryMonth = peruMonth();
+const dateTime = (value) => value
+  ? new Intl.DateTimeFormat("es-PE", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Lima" }).format(new Date(value))
+  : "—";
+const soles = (value) => `S/ ${Number(value ?? 0).toFixed(2)}`;
+
+async function api(url, options = {}) {
+  const response = await fetch(url, {
+    credentials: "same-origin",
+    ...options,
+    headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || "No se pudo completar la solicitud.");
+  }
+  return response;
+}
+
+function toast(message, error = false) {
+  let region = document.querySelector(".toast-region");
+  if (!region) {
+    region = document.createElement("div");
+    region.className = "toast-region";
+    region.setAttribute("aria-live", "polite");
+    document.body.append(region);
+  }
+  const node = document.createElement("div");
+  node.className = `toast${error ? " error" : ""}`;
+  node.textContent = message;
+  region.append(node);
+  setTimeout(() => node.remove(), 4200);
+}
+
+function showLogin() {
+  app.innerHTML = `
+    <main class="login-screen">
+      <section class="login-art" aria-label="FENIX Delivery">
+        <div class="brand-lockup"><img src="/fenix-logo.png" alt="FENIX Delivery"></div>
+        <div class="login-copy"><span class="eyebrow">Logística que te mueve</span><h1>Cada entrega, bajo control.</h1><p>Organiza pedidos, coordina a tu equipo y sigue cada entrega desde un solo lugar.</p></div>
+      </section>
+      <section class="login-form-wrap">
+        <form class="login-card" id="login-form">
+          <div class="brand-lockup"><img src="/fenix-logo.png" alt="FENIX Delivery"></div>
+          <h2>Bienvenido</h2><p>Ingresa a tu cuenta para continuar.</p>
+          <div class="field"><label for="username">Usuario</label><input id="username" name="username" autocomplete="username" required autofocus placeholder="Tu usuario"></div>
+          <div class="field"><label for="password">Contraseña</label><input id="password" name="password" type="password" autocomplete="current-password" required placeholder="Tu contraseña"></div>
+          <button class="btn btn-primary btn-block" type="submit">Iniciar sesión <span aria-hidden="true">→</span></button>
+          <p class="login-note">¿Necesitas acceso? Pide al administrador que cree tu cuenta de motorizado.</p>
+        </form>
+      </section>
+    </main>`;
+  document.querySelector("#login-form").addEventListener("submit", login);
+    const loginCard = document.querySelector(".login-card");
+    const loginWrap = document.querySelector(".login-form-wrap");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+    if (finePointer && !reducedMotion) {
+      loginWrap.addEventListener("pointermove", (event) => {
+        const bounds = loginCard.getBoundingClientRect();
+        const x = Math.max(-1, Math.min(1, ((event.clientX - bounds.left) / bounds.width - 0.5) * 2));
+        const y = Math.max(-1, Math.min(1, ((event.clientY - bounds.top) / bounds.height - 0.5) * 2));
+        loginCard.style.setProperty("--tilt-x", `${(-y * 7).toFixed(2)}deg`);
+        loginCard.style.setProperty("--tilt-y", `${(x * 8).toFixed(2)}deg`);
+      });
+      loginWrap.addEventListener("pointerleave", () => {
+        loginCard.style.setProperty("--tilt-x", "0deg");
+        loginCard.style.setProperty("--tilt-y", "0deg");
+      });
+    }
+}
+
+async function login(event) {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("button");
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    const response = await api("/api/login", { method: "POST", body: JSON.stringify(data) });
+    state.user = (await response.json()).user;
+    state.page = "home";
+    await render();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function navItems() {
+  return [
+    ["home", "Inicio"],
+    ["orders", state.user.role === "rider" ? "Mis pedidos" : "Pedidos"],
+    ...(state.user.role === "admin" ? [["new-order", "Registrar pedido"]] : []),
+    ...(state.user.role === "admin" ? [["riders", "Motorizados"]] : []),
+  ];
+}
+
+async function render() {
+  if (!state.user) return showLogin();
+  try {
+    if (state.user.role === "rider" && state.page === "new-order") state.page = "home";
+    if (state.user.role === "admin") {
+      state.riders = (await (await api("/api/riders")).json()).riders;
+    }
+    if ((state.page === "home" && state.user.role === "admin") || state.page === "orders") await loadOrders();
+    if (state.page === "home" && state.user.role === "rider") {
+      const params = new URLSearchParams({ month: state.summaryMonth });
+      state.riderSummary = (await (await api(`/api/summary?${params}`)).json()).summary;
+    }
+    app.innerHTML = `
+      <div class="app-shell">
+        <header class="topbar">
+          <div class="brand-lockup"><img src="/fenix-logo.png" alt="FENIX Delivery"></div>
+          <div class="user-area"><div class="user-meta"><strong>${escapeHtml(state.user.name)}</strong><span>${state.user.role === "admin" ? "Administrador" : "Motorizado"}</span></div>${state.user.role === "admin" ? `<button class="btn btn-outline" data-action="change-own-password" type="button"><span class="password-action-full">Mi contraseña</span><span class="password-action-short">Clave</span></button>` : ""}<button class="btn btn-outline" data-action="logout" type="button">Salir</button></div>
+        </header>
+        <div class="app-layout">
+          <aside class="sidebar"><span class="sidebar-label">APARTADOS</span><nav class="section-nav" aria-label="Navegación principal">${navItems().map(([page, label], index) => `<button class="nav-button${state.page === page ? " active" : ""}" data-page="${page}"><span class="nav-index">${String(index + 1).padStart(2, "0")}</span><span class="nav-text">${label}</span><span class="nav-chevron" aria-hidden="true">›</span></button>`).join("")}</nav></aside>
+          <main class="workspace">
+          <div id="page-content">${renderPage()}</div>
+          </main>
+        </div>
+        ${state.modal ? renderModal() : ""}
+        ${state.passwordDialog ? renderPasswordModal() : ""}
+      </div>`;
+    attachPageEvents();
+  } catch (error) {
+    app.innerHTML = `<main class="workspace"><div class="panel"><h2>No se pudo cargar el sistema</h2><p>${escapeHtml(error.message)}</p><button class="btn btn-primary" data-action="retry">Intentar de nuevo</button></div></main>`;
+    app.querySelector('[data-action="retry"]').addEventListener("click", render);
+  }
+}
+
+async function loadOrders() {
+  const params = new URLSearchParams();
+  Object.entries(state.filters).forEach(([key, value]) => { if (value) params.set(key, value); });
+  state.orders = (await (await api(`/api/orders${params.size ? `?${params}` : ""}`)).json()).orders;
+}
+
+function pageHeading(title, description, action = "") {
+  return `<div class="page-heading"><div><span class="eyebrow">FENIX DELIVERY</span><h1>${title}</h1><p>${description}</p></div>${action}</div>`;
+}
+
+function renderPage() {
+  if (state.page === "new-order" && state.user.role === "admin") return renderOrderForm();
+  if (state.page === "riders") return renderRiders();
+  if (state.page === "orders") return renderOrdersPage();
+  return renderHome();
+}
+
+function renderHome() {
+  if (state.user.role === "rider") return renderRiderHome();
+  const orders = state.orders;
+  const counts = {
+    total: orders.length,
+    pending: orders.filter((order) => order.status === "Pendiente").length,
+    moving: orders.filter((order) => order.status === "En camino").length,
+    delivered: orders.filter((order) => order.status === "Entregado").length,
+  };
+  const title = state.user.role === "admin" ? "Panel de control" : `Hola, ${escapeHtml(state.user.name.split(" ")[0])}`;
+  return `${pageHeading(title, state.user.role === "admin" ? "Un vistazo rápido a la operación de hoy." : "Aquí tienes el resumen de tus entregas.")}
+    <section class="stats-grid dashboard-stats" aria-label="Resumen de pedidos">
+      ${statCard("Pedidos", counts.total, "📦", "orange")}${statCard("Pendientes", counts.pending, "⏳", "amber")}${statCard("En camino", counts.moving, "🛵", "blue")}${statCard("Entregados", counts.delivered, "✅", "green")}
+    </section>
+    <section class="panel dashboard-panel quick-actions"><div class="panel-heading"><div><h2>Accesos rápidos</h2><p>Lo que necesitas, a un toque</p></div></div>
+      <div class="quick-action-grid">
+        <button class="quick-action quick-action-primary" data-page="new-order"><span class="quick-action-icon" aria-hidden="true">＋</span><span class="quick-action-copy"><strong>Registrar pedido</strong><small>Crear y asignar una entrega</small></span><span class="quick-action-arrow" aria-hidden="true">↗</span></button>
+        <button class="quick-action" data-page="orders"><span class="quick-action-icon" aria-hidden="true">🔎</span><span class="quick-action-copy"><strong>Consultar pedidos</strong><small>Buscar y seguir estados</small></span><span class="quick-action-arrow" aria-hidden="true">↗</span></button>
+        <button class="quick-action" data-page="riders"><span class="quick-action-icon" aria-hidden="true">🛵</span><span class="quick-action-copy"><strong>Motorizados</strong><small>Gestionar cuentas y equipo</small></span><span class="quick-action-arrow" aria-hidden="true">↗</span></button>
+      </div>
+    </section>
+    <section class="panel dashboard-panel rider-dashboard-panel">
+      <div class="panel-heading"><div><h2>Cuentas de motorizados</h2><p>${state.riders.length} cuentas registradas por administración</p></div><button class="btn btn-outline btn-small" data-page="riders">Administrar cuentas</button></div>
+      <div class="rider-dashboard-grid">${state.riders.length
+    ? state.riders.map(renderRiderAccountCard).join("")
+    : `<div class="empty-state"><strong>Aún no hay cuentas de motorizados</strong>Al crear una cuenta, sus datos aparecerán aquí.</div>`}</div>
+    </section>`;
+}
+
+function renderRiderAccountCard(rider) {
+  return `<article class="rider-account-card" data-dashboard-tilt>
+    <div class="rider-account-heading">
+      <div class="avatar">${escapeHtml(rider.name.trim().slice(0, 1).toUpperCase())}</div>
+      <div class="rider-account-name"><h3>${escapeHtml(rider.name)}</h3><span>@${escapeHtml(rider.username)}</span></div>
+      <span class="rider-state ${rider.active ? "active" : "inactive"}">${rider.active ? "Activo" : "Desactivado"}</span>
+    </div>
+    <div class="rider-account-details">
+      <div><span>Cuenta creada</span><strong>${dateTime(rider.created_at)}</strong></div>
+      <div><span>Debe a empresa</span><strong>${soles(rider.company_due)}</strong></div>
+    </div>
+  </article>`;
+}
+
+function renderRiderHome() {
+  const summary = state.riderSummary;
+  const netBalance = Number(summary.netCompanyBalance);
+  const balanceLabel = netBalance > 0
+    ? "Empresa te debe"
+    : netBalance < 0 ? "Debes a la empresa" : "Saldos al día";
+  const balanceIcon = netBalance > 0 ? "🏢" : netBalance < 0 ? "⚠️" : "🤝";
+  const balanceTheme = netBalance > 0 ? "violet" : netBalance < 0 ? "red" : "green";
+  return `${pageHeading(`Hola, ${escapeHtml(state.user.name.split(" ")[0])}`, "Resumen de pedidos e ingresos por entregas completadas.")}
+    <section class="summary-period dashboard-summary-strip">
+      <label for="summary-month"><span aria-hidden="true">📅</span> Mes de pedidos e ingresos</label>
+      <input class="filter-control" id="summary-month" type="month" value="${escapeHtml(state.summaryMonth)}">
+      <p>Los pedidos se cuentan por fecha de registro. Ganancias y comisión se calculan al entregar el pedido.</p>
+    </section>
+    <section class="stats-grid rider-stats dashboard-stats" aria-label="Resumen de pedidos, ingresos y pagos">
+      ${statCard("Pedidos entregados hoy", summary.deliveredToday, "📦", "orange")}
+      ${statCard("Pedidos entregados en el mes", summary.deliveredMonth, "📆", "blue")}
+      ${statCard("Ganancia hasta el momento", soles(summary.earningsTotal), "💰", "green")}
+      ${statCard(balanceLabel, soles(Math.abs(netBalance)), balanceIcon, balanceTheme)}
+    </section>
+    <p class="summary-note">El saldo neto resta tu deuda pendiente por pedidos en <strong>Efectivo</strong> al 80% acumulado de pedidos pagados por <strong>Yape</strong>. Si es positivo, la empresa te debe; si es negativo, debes a la empresa.</p>`;
+}
+
+function statCard(label, value, icon, theme) {
+  return `<article class="stat-card stat-${theme}" data-dashboard-tilt>
+    <span class="stat-icon" aria-hidden="true">${icon}</span>
+    <div class="stat-content"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>
+  </article>`;
+}
+
+function renderOrdersPage() {
+  const admin = state.user.role === "admin";
+  const action = admin ? `<button class="btn btn-primary" data-page="new-order">＋ Nuevo pedido</button>` : "";
+  return `${pageHeading(admin ? "Pedidos" : "Mis pedidos", admin ? "Busca, asigna y da seguimiento a todos los pedidos." : "Consulta tus entregas, actualiza su estado y descarga tu reporte.", action)}
+    <section class="report-bar"><div><strong>Reporte mensual en Excel</strong><span>${admin ? "Descarga el reporte general o de un motorizado." : "El archivo incluye únicamente tus pedidos."}</span></div>
+      <div class="report-controls">
+        <div class="field"><label for="report-month">Mes del registro</label><input class="filter-control" id="report-month" type="month" value="${peruMonth()}" required></div>
+        ${admin ? `<div class="field"><label for="report-rider">Motorizado</label><select class="filter-control" id="report-rider"><option value="">Reporte general</option>${state.riders.map((rider) => `<option value="${rider.id}">${escapeHtml(rider.name)}</option>`).join("")}</select></div>` : ""}
+        <button class="btn btn-dark" data-action="download-report">↓ Descargar Excel</button>
+      </div>
+    </section>
+    <section class="panel"><div class="filters">
+      <input class="filter-control" id="filter-q" placeholder="Buscar código o cliente" value="${escapeHtml(state.filters.q ?? "")}">
+      <input class="filter-control" id="filter-from" type="date" aria-label="Desde" value="${escapeHtml(state.filters.from ?? "")}">
+      <input class="filter-control" id="filter-to" type="date" aria-label="Hasta" value="${escapeHtml(state.filters.to ?? "")}">
+      <select class="filter-control" id="filter-status" aria-label="Filtrar por estado"><option value="">Todos los estados</option>${["Pendiente", "En camino", "Entregado", "Cancelado"].map((item) => `<option${state.filters.status === item ? " selected" : ""}>${item}</option>`).join("")}</select>
+      ${admin ? `<select class="filter-control" id="filter-rider" aria-label="Filtrar por motorizado"><option value="">Todos los motorizados</option>${state.riders.map((rider) => `<option value="${rider.id}"${String(state.filters.riderId ?? "") === String(rider.id) ? " selected" : ""}>${escapeHtml(rider.name)}</option>`).join("")}</select>` : ""}
+      <button class="btn btn-outline btn-small" data-action="clear-filters">Limpiar filtros</button>
+    </div>
+    <div class="order-list">${state.orders.length ? state.orders.map(renderOrderCard).join("") : `<div class="empty-state"><strong>No encontramos pedidos</strong>Prueba con otros filtros o registra un nuevo pedido.</div>`}</div></section>`;
+}
+
+function renderOrderCard(order) {
+  return `<article class="order-card">
+    <div><div class="order-code">${escapeHtml(order.code)}</div><h3>${escapeHtml(order.customer_name)}</h3><p>${dateTime(order.created_at)} · ${state.user.role === "admin" ? `Motorizado: ${escapeHtml(order.rider_name)}` : escapeHtml(order.delivery_phone || order.customer_phone)}</p></div>
+    <div class="order-place"><span><b>Recojo</b> · ${escapeHtml(order.pickup_address)}</span><span><b>Entrega</b> · ${escapeHtml(order.delivery_address)}</span><span><b>Pago</b> · ${paymentBadge(order)}</span></div>
+    <div><span class="status status-${statusClass(order.status)}">${escapeHtml(order.status)}</span><div class="order-price" style="margin-top:8px">S/ ${Number(order.fee).toFixed(2)}</div></div>
+    <div class="order-actions"><button class="btn btn-outline btn-small" data-action="details" data-id="${order.id}">Ver detalle</button></div>
+  </article>`;
+}
+
+function renderOrderForm() {
+  const admin = state.user.role === "admin";
+  const activeRiders = state.riders.filter((rider) => rider.active);
+  const canCreate = !admin || activeRiders.length > 0;
+  return `${pageHeading("Registrar pedido", admin ? "Completa los datos y asigna un motorizado." : "El pedido quedará asignado automáticamente a tu cuenta.")}
+    <section class="panel"><form id="order-form">
+      <div class="form-grid">
+        <div class="field"><label for="customer-name">Cliente, restaurante o negocio *</label><input id="customer-name" name="customerName" maxlength="120" required placeholder="Persona, restaurante, tienda u otro negocio"></div>
+        <div class="field"><label for="receipt-type">Comprobante de compra</label><select id="receipt-type" name="receiptType"><option value="">Sin especificar</option><option>Boleta</option><option>Factura</option></select></div>
+        <div class="form-section-title">🛍️ Compra / recojo</div>
+        <div class="field"><label for="pickup-phone">Teléfono de compra/recojo *</label><input id="pickup-phone" name="pickupPhone" type="tel" maxlength="30" required placeholder="Ej. 987 654 321"></div>
+        <div class="field"><label for="pickup">Dirección de recojo *</label><input id="pickup" name="pickupAddress" maxlength="300" required placeholder="Calle, número, distrito"></div>
+        <div class="form-section-title">📦 Entrega</div>
+        <div class="field"><label for="delivery-phone">Teléfono de entrega *</label><input id="delivery-phone" name="deliveryPhone" type="tel" maxlength="30" required placeholder="Ej. 987 654 321"></div>
+        <div class="field"><label for="delivery">Dirección de entrega *</label><input id="delivery" name="deliveryAddress" maxlength="300" required placeholder="Calle, número, distrito"></div>
+        <div class="field"><label for="reference">Referencia <span class="field-hint">(opcional)</span></label><input id="reference" name="reference" maxlength="300" placeholder="Piso, color de puerta, indicaciones"></div>
+        <div class="field"><label for="fee">Tarifa de delivery (S/) *</label><input id="fee" name="fee" type="number" min="0" max="100000" step="0.01" required placeholder="0.00"></div>
+        <div class="field span-two"><label for="description">Descripción del pedido <span class="field-hint">(opcional)</span></label><textarea id="description" name="description" maxlength="1000" placeholder="¿Qué debe transportar el motorizado?"></textarea></div>
+        ${admin ? `<div class="field span-two"><label for="order-rider">Motorizado responsable *</label><select id="order-rider" name="riderId" required>${activeRiders.map((rider) => `<option value="${rider.id}">${escapeHtml(rider.name)}</option>`).join("")}</select>${activeRiders.length ? "" : `<span class="field-hint">Crea primero una cuenta activa de motorizado.</span>`}</div>` : ""}
+      </div>
+      <div class="form-footer"><button type="button" class="btn btn-outline" data-page="orders">Cancelar</button><button type="submit" class="btn btn-primary" ${canCreate ? "" : "disabled"}>Guardar pedido</button></div>
+    </form></section>`;
+}
+
+function renderRiders() {
+  const paymentRider = state.riders.find((rider) => String(rider.id) === String(state.paymentRiderId));
+  return `${pageHeading("Motorizados", "Administra las cuentas que pueden recibir pedidos.", `<button class="btn btn-primary" data-action="show-rider-form">＋ Nueva cuenta</button>`)}
+    <section class="panel"><div id="rider-form-container"></div><div class="rider-list">${state.riders.length ? state.riders.map((rider) => `<div class="rider-row"><div class="rider-info"><div class="avatar">${escapeHtml(rider.name.trim().slice(0, 1).toUpperCase())}</div><div><strong>${escapeHtml(rider.name)} <span class="rider-state ${rider.active ? "active" : "inactive"}">${rider.active ? "Activo" : "Desactivado"}</span></strong><span>@${escapeHtml(rider.username)} · Pendiente a empresa: ${soles(rider.company_due)}</span></div></div><div class="rider-actions"><button class="btn btn-outline btn-small" data-action="show-payment" data-id="${rider.id}">Abonos</button><button class="btn btn-outline btn-small" data-action="change-rider-password" data-id="${rider.id}" data-name="${escapeHtml(rider.name)}">Cambiar clave</button><button class="btn ${rider.active ? "btn-danger" : "btn-outline"} btn-small" data-action="toggle-rider" data-id="${rider.id}" data-active="${!rider.active}">${rider.active ? "Desactivar" : "Reactivar"}</button></div></div>`).join("") : `<div class="empty-state"><strong>Aún no hay motorizados</strong>Crea una cuenta para empezar a asignar pedidos.</div>`}</div></section>
+    ${paymentRider ? renderPaymentPanel(paymentRider) : ""}`;
+}
+
+function renderPaymentPanel(rider) {
+  return `<section class="panel payment-panel">
+    <div class="panel-heading"><div><h2>Abonos de ${escapeHtml(rider.name)}</h2><p>Saldo pendiente: <strong>${soles(rider.company_due)}</strong> · Comisión generada: ${soles(rider.company_accrued)}</p></div><button class="btn btn-outline btn-small" data-action="hide-payment">Cerrar</button></div>
+    <form id="payment-form">
+      <div class="form-grid">
+        <div class="field"><label for="payment-amount">Abono (S/) *</label><input id="payment-amount" name="amount" type="number" min="0.01" max="${Number(rider.company_due).toFixed(2)}" step="0.01" required ${Number(rider.company_due) <= 0 ? "disabled" : ""}></div>
+        <div class="field"><label for="payment-note">Nota <span class="field-hint">(opcional)</span></label><input id="payment-note" name="note" maxlength="300" placeholder="Referencia o comentario"></div>
+      </div>
+      <div class="form-footer"><button class="btn btn-primary" type="submit" ${Number(rider.company_due) <= 0 ? "disabled" : ""}>Registrar abono</button></div>
+    </form>
+    <hr class="divider"><div class="panel-heading"><div><h2>Últimos abonos</h2><p>Registro de pagos a la empresa</p></div></div>
+    ${state.paymentHistory.length ? `<div class="activity-list">${state.paymentHistory.map((payment) => `<div class="activity-row"><div><strong>${soles(payment.amount)}${payment.note ? ` · ${escapeHtml(payment.note)}` : ""}</strong><span>${dateTime(payment.paid_at)} · Registrado por ${escapeHtml(payment.recorded_by)}</span></div></div>`).join("")}</div>` : `<div class="empty-state"><strong>Sin abonos registrados</strong>Los pagos aparecerán aquí.</div>`}
+  </section>`;
+}
+
+function renderRiderForm() {
+  return `<form id="rider-form"><hr class="divider"><div class="panel-heading"><div><h2>Nueva cuenta de motorizado</h2><p>La contraseña debe tener al menos 12 caracteres.</p></div></div>
+    <div class="form-grid"><div class="field"><label for="rider-name">Nombre completo *</label><input id="rider-name" name="name" maxlength="120" required></div><div class="field"><label for="rider-username">Usuario *</label><input id="rider-username" name="username" minlength="3" maxlength="40" pattern="[A-Za-z0-9._-]+" required></div><div class="field span-two"><label for="rider-password">Contraseña inicial *</label><input id="rider-password" name="password" type="password" minlength="12" autocomplete="new-password" required></div></div>
+    <div class="form-footer"><button type="button" class="btn btn-outline" data-action="hide-rider-form">Cancelar</button><button class="btn btn-primary" type="submit">Crear cuenta</button></div><hr class="divider"></form>`;
+}
+
+function renderPasswordModal() {
+  const isSelf = state.passwordDialog.type === "self";
+  const title = isSelf ? "Cambiar mi contraseña" : `Cambiar contraseña de ${escapeHtml(state.passwordDialog.name)}`;
+  const note = isSelf
+    ? "Por seguridad, confirma tu contraseña actual. La nueva debe tener al menos 5 caracteres."
+    : "La nueva contraseña debe tener al menos 5 caracteres. Se cerrarán las sesiones del motorizado.";
+  return `<div class="modal-backdrop password-modal-backdrop" data-action="password-backdrop"><section class="modal password-modal" role="dialog" aria-modal="true" aria-labelledby="password-modal-title">
+    <div class="modal-header"><div><h2 id="password-modal-title">${title}</h2><p>${note}</p></div><button class="icon-button" data-action="close-password" aria-label="Cerrar">×</button></div>
+    <form id="password-change-form">
+      ${isSelf ? `<div class="field"><label for="current-password">Contraseña actual *</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div>` : ""}
+      <div class="field"><label for="new-password">Nueva contraseña *</label><input id="new-password" name="newPassword" type="password" minlength="5" maxlength="128" autocomplete="new-password" required></div>
+      <div class="field"><label for="confirm-password">Confirmar nueva contraseña *</label><input id="confirm-password" name="confirmPassword" type="password" minlength="5" maxlength="128" autocomplete="new-password" required></div>
+      <div class="modal-actions"><button type="button" class="btn btn-outline" data-action="close-password">Cancelar</button><button type="submit" class="btn btn-primary">Guardar contraseña</button></div>
+    </form>
+  </section></div>`;
+}
+
+function renderModal() {
+  const order = state.modal;
+  const admin = state.user.role === "admin";
+  if (admin && state.editingOrder) return renderOrderEditModal(order);
+  return `<div class="modal-backdrop" data-action="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-header"><div><div class="order-code">${escapeHtml(order.code)}</div><h2 id="modal-title">${escapeHtml(order.customer_name)}</h2><p>Registrado ${dateTime(order.created_at)}</p></div><button class="icon-button" data-action="close-modal" aria-label="Cerrar">×</button></div>
+    <div class="detail-grid">
+      <div class="detail-item"><span>Teléfono de compra/recojo</span><strong>${escapeHtml(order.pickup_phone || order.customer_phone)}</strong></div><div class="detail-item"><span>Teléfono de entrega</span><strong>${escapeHtml(order.delivery_phone || order.customer_phone)}</strong></div>
+      <div class="detail-item"><span>Dirección de recojo</span><strong>${escapeHtml(order.pickup_address)}</strong></div><div class="detail-item"><span>Dirección de entrega</span><strong>${escapeHtml(order.delivery_address)}</strong></div>
+      <div class="detail-item"><span>Comprobante de compra</span><strong>${escapeHtml(order.receipt_type || "Sin especificar")}</strong></div><div class="detail-item"><span>Tarifa</span><strong>S/ ${Number(order.fee).toFixed(2)}</strong></div>
+      <div class="detail-item"><span>Referencia</span><strong>${escapeHtml(order.reference || "Sin referencia")}</strong></div><div class="detail-item"><span>Motorizado</span><strong>${escapeHtml(order.rider_name)}</strong></div>
+      <div class="detail-item full"><span>Descripción</span><strong>${escapeHtml(order.description || "Sin descripción")}</strong></div>
+      <div class="detail-item"><span>Forma de pago</span><strong>${paymentBadge(order)}</strong></div>
+      <div class="detail-item"><span>Estado actual</span><strong><span class="status status-${statusClass(order.status)}">${escapeHtml(order.status)}</span></strong></div>
+      <div class="detail-item"><span>Entregado</span><strong>${dateTime(order.delivered_at)}</strong></div>
+    </div>
+    ${admin ? `<div class="modal-actions"><button class="btn btn-outline" data-action="close-modal">Cerrar</button><div class="modal-actions-right"><button class="btn btn-primary" data-action="edit-order">Editar pedido</button><button class="btn btn-danger" data-action="delete-order">Eliminar pedido</button><button class="btn btn-dark" data-action="share">Compartir por WhatsApp</button></div></div>` : `
+      <div class="field"><label for="detail-status">Estado del pedido</label><select id="detail-status">${["Pendiente", "En camino", "Entregado", "Cancelado"].map((status) => `<option${order.status === status ? " selected" : ""}>${status}</option>`).join("")}</select></div>
+      <div class="field${order.status === "Entregado" ? "" : " hidden"}" id="delivery-payment-field"><label for="delivery-payment-method">Forma de pago *</label><select id="delivery-payment-method" ${order.payment_method ? "disabled" : ""}><option value="">Selecciona Yape o Efectivo</option>${["Yape", "Efectivo"].map((method) => `<option value="${method}"${order.payment_method === method ? " selected" : ""}>${method}</option>`).join("")}</select>${order.payment_method ? `<span class="field-hint">La forma de pago ya registrada no se puede cambiar.</span>` : ""}</div>
+      <div class="modal-actions"><button class="btn btn-outline" data-action="close-modal">Cerrar</button><div class="modal-actions-right"><button class="btn btn-primary" data-action="save-status">Actualizar estado</button><button class="btn btn-dark" data-action="share">Compartir por WhatsApp</button></div></div>`}
+  </section></div>`;
+}
+
+function renderOrderEditModal(order) {
+  const assignedRiders = state.riders.filter((rider) => rider.active || String(rider.id) === String(order.rider_id));
+  return `<div class="modal-backdrop" data-action="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="edit-order-title">
+    <div class="modal-header"><div><div class="order-code">${escapeHtml(order.code)}</div><h2 id="edit-order-title">Editar pedido</h2><p>Los cambios en tarifa, motorizado y forma de pago se reflejarán en los saldos.</p></div><button class="icon-button" data-action="close-modal" aria-label="Cerrar">×</button></div>
+    <form id="edit-order-form">
+      <div class="form-grid">
+        <div class="field"><label for="edit-customer-name">Cliente, restaurante o negocio *</label><input id="edit-customer-name" name="customerName" maxlength="120" required value="${escapeHtml(order.customer_name)}"></div>
+        <div class="field"><label for="edit-receipt-type">Comprobante de compra</label><select id="edit-receipt-type" name="receiptType"><option value=""${order.receipt_type ? "" : " selected"}>Sin especificar</option>${["Boleta", "Factura"].map((item) => `<option${order.receipt_type === item ? " selected" : ""}>${item}</option>`).join("")}</select></div>
+        <div class="form-section-title">🛍️ Compra / recojo</div>
+        <div class="field"><label for="edit-pickup-phone">Teléfono de compra/recojo *</label><input id="edit-pickup-phone" name="pickupPhone" type="tel" maxlength="30" required value="${escapeHtml(order.pickup_phone || order.customer_phone)}"></div>
+        <div class="field"><label for="edit-pickup">Dirección de recojo *</label><input id="edit-pickup" name="pickupAddress" maxlength="300" required value="${escapeHtml(order.pickup_address)}"></div>
+        <div class="form-section-title">📦 Entrega</div>
+        <div class="field"><label for="edit-delivery-phone">Teléfono de entrega *</label><input id="edit-delivery-phone" name="deliveryPhone" type="tel" maxlength="30" required value="${escapeHtml(order.delivery_phone || order.customer_phone)}"></div>
+        <div class="field"><label for="edit-delivery">Dirección de entrega *</label><input id="edit-delivery" name="deliveryAddress" maxlength="300" required value="${escapeHtml(order.delivery_address)}"></div>
+        <div class="field"><label for="edit-reference">Referencia</label><input id="edit-reference" name="reference" maxlength="300" value="${escapeHtml(order.reference || "")}"></div>
+        <div class="field"><label for="edit-fee">Tarifa de delivery (S/) *</label><input id="edit-fee" name="fee" type="number" min="0" max="100000" step="0.01" required value="${Number(order.fee).toFixed(2)}"></div>
+        <div class="field"><label for="edit-rider">Motorizado responsable *</label><select id="edit-rider" name="riderId" required>${assignedRiders.map((rider) => `<option value="${rider.id}"${String(rider.id) === String(order.rider_id) ? " selected" : ""}>${escapeHtml(rider.name)}${rider.active ? "" : " (desactivado)"}</option>`).join("")}</select></div>
+        <div class="field"><label for="edit-status">Estado *</label><select id="edit-status" name="status" required>${["Pendiente", "En camino", "Entregado", "Cancelado"].map((status) => `<option${order.status === status ? " selected" : ""}>${status}</option>`).join("")}</select></div>
+        <div class="field${order.status === "Entregado" ? "" : " hidden"}" id="edit-payment-field"><label for="edit-payment-method">Forma de pago *</label><select id="edit-payment-method" name="paymentMethod" ${order.status === "Entregado" ? "required" : ""}><option value="">Selecciona Yape o Efectivo</option>${["Yape", "Efectivo"].map((method) => `<option value="${method}"${order.payment_method === method ? " selected" : ""}>${method}</option>`).join("")}</select></div>
+        <div class="field span-two"><label for="edit-description">Descripción del pedido <span class="field-hint">(opcional)</span></label><textarea id="edit-description" name="description" maxlength="1000">${escapeHtml(order.description || "")}</textarea></div>
+      </div>
+      <div class="form-footer"><button type="button" class="btn btn-outline" data-action="cancel-edit">Cancelar</button><button type="submit" class="btn btn-primary">Guardar cambios</button></div>
+    </form>
+  </section></div>`;
+}
+
+function attachPageEvents() {
+  app.querySelectorAll("[data-page]").forEach((button) => button.addEventListener("click", async () => {
+    state.page = button.dataset.page;
+    state.modal = null;
+    state.editingOrder = false;
+    await render();
+  }));
+  app.querySelector('[data-action="logout"]')?.addEventListener("click", logout);
+  app.querySelector('[data-action="change-own-password"]')?.addEventListener("click", async () => {
+    state.passwordDialog = { type: "self" };
+    await render();
+  });
+  app.querySelector("#order-form")?.addEventListener("submit", createOrder);
+  app.querySelector("#rider-form")?.addEventListener("submit", createRider);
+  app.querySelector("#payment-form")?.addEventListener("submit", createPayment);
+  app.querySelectorAll('[data-action="change-rider-password"]').forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (!window.confirm(`¿Cambiar la contraseña de ${button.dataset.name}? Se cerrarán sus sesiones activas.`)) return;
+      state.passwordDialog = {
+        type: "rider",
+        id: button.dataset.id,
+        name: button.dataset.name,
+      };
+      await render();
+    });
+  });
+  app.querySelector('[data-action="show-rider-form"]')?.addEventListener("click", () => {
+    document.querySelector("#rider-form-container").innerHTML = renderRiderForm();
+    document.querySelector("#rider-form").addEventListener("submit", createRider);
+    document.querySelector('[data-action="hide-rider-form"]').addEventListener("click", () => {
+      document.querySelector("#rider-form-container").innerHTML = "";
+    });
+  });
+  app.querySelectorAll('[data-action="toggle-rider"]').forEach((button) => button.addEventListener("click", () => toggleRider(button)));
+  app.querySelectorAll('[data-action="show-payment"]').forEach((button) => button.addEventListener("click", () => showPayments(button.dataset.id)));
+  app.querySelector('[data-action="hide-payment"]')?.addEventListener("click", async () => {
+    state.paymentRiderId = null;
+    state.paymentHistory = [];
+    await render();
+  });
+  app.querySelectorAll('[data-action="details"]').forEach((button) => button.addEventListener("click", () => openOrder(button.dataset.id)));
+  app.querySelector('[data-action="download-report"]')?.addEventListener("click", downloadReport);
+  app.querySelector('[data-action="clear-filters"]')?.addEventListener("click", clearFilters);
+  app.querySelector("#summary-month")?.addEventListener("change", async (event) => {
+    state.summaryMonth = event.currentTarget.value;
+    await render();
+  });
+  ["q", "from", "to", "status", "riderId"].forEach((key) => {
+    const input = document.querySelector(`#filter-${key}`);
+    if (key === "q") {
+      input?.addEventListener("input", debounce(async () => {
+        state.filters.q = input.value;
+        try {
+          await loadOrders();
+          const list = document.querySelector(".order-list");
+          if (list) list.innerHTML = state.orders.length
+            ? state.orders.map(renderOrderCard).join("")
+            : `<div class="empty-state"><strong>No encontramos pedidos</strong>Prueba con otros filtros o registra un nuevo pedido.</div>`;
+          list?.querySelectorAll('[data-action="details"]').forEach((button) => {
+            button.addEventListener("click", () => openOrder(button.dataset.id));
+          });
+        } catch (error) {
+          toast(error.message, true);
+        }
+      }, 280));
+      return;
+    }
+    input?.addEventListener("change", async () => {
+      state.filters[key] = input.value;
+      await render();
+    });
+  });
+  attachModalEvents();
+  attachPasswordModalEvents();
+  attachDashboardTilt();
+}
+
+function attachDashboardTilt() {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      !window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+  app.querySelectorAll("[data-dashboard-tilt]").forEach((card) => {
+    card.addEventListener("pointermove", (event) => {
+      const bounds = card.getBoundingClientRect();
+      const x = Math.max(-1, Math.min(1, ((event.clientX - bounds.left) / bounds.width - 0.5) * 2));
+      const y = Math.max(-1, Math.min(1, ((event.clientY - bounds.top) / bounds.height - 0.5) * 2));
+      card.style.setProperty("--dashboard-tilt-x", `${(-y * 5).toFixed(2)}deg`);
+      card.style.setProperty("--dashboard-tilt-y", `${(x * 6).toFixed(2)}deg`);
+    });
+    card.addEventListener("pointerleave", () => {
+      card.style.setProperty("--dashboard-tilt-x", "0deg");
+      card.style.setProperty("--dashboard-tilt-y", "0deg");
+    });
+  });
+}
+
+function debounce(callback, delay) {
+  let timer;
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => callback(...args), delay); };
+}
+
+async function createOrder(event) {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    if (data.riderId) data.riderId = Number(data.riderId);
+    data.fee = Number(data.fee);
+    const response = await api("/api/orders", { method: "POST", body: JSON.stringify(data) });
+    const { order } = await response.json();
+    toast(`Pedido ${order.code} guardado correctamente.`);
+    state.modal = order;
+    state.page = "orders";
+    await render();
+  } catch (error) {
+    toast(error.message, true);
+    button.disabled = false;
+  }
+}
+
+async function createRider(event) {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    await api("/api/riders", { method: "POST", body: JSON.stringify(data) });
+    toast("Cuenta de motorizado creada correctamente.");
+    await render();
+  } catch (error) {
+    toast(error.message, true);
+    button.disabled = false;
+  }
+}
+
+async function showPayments(riderId) {
+  try {
+    const data = await (await api(`/api/riders/${riderId}/payments`)).json();
+    state.paymentRiderId = riderId;
+    state.paymentHistory = data.payments;
+    await render();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function createPayment(event) {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    data.amount = Number(data.amount);
+    await api(`/api/riders/${state.paymentRiderId}/payments`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+    const history = await (await api(`/api/riders/${state.paymentRiderId}/payments`)).json();
+    state.paymentHistory = history.payments;
+    toast(`Abono de ${soles(data.amount)} registrado correctamente.`);
+    await render();
+  } catch (error) {
+    toast(error.message, true);
+    button.disabled = false;
+  }
+}
+
+async function toggleRider(button) {
+  const active = button.dataset.active === "true";
+  const label = active ? "reactivar" : "desactivar";
+  if (!window.confirm(`¿Deseas ${label} esta cuenta?`)) return;
+  try {
+    await api(`/api/riders/${button.dataset.id}/active`, { method: "PATCH", body: JSON.stringify({ active }) });
+    toast(active ? "Cuenta reactivada." : "Cuenta desactivada. Sus sesiones activas se cerraron.");
+    await render();
+  } catch (error) { toast(error.message, true); }
+}
+
+async function openOrder(id) {
+  try {
+    state.modal = (await (await api(`/api/orders/${id}`)).json()).order;
+    state.editingOrder = false;
+    await render();
+  } catch (error) { toast(error.message, true); }
+}
+
+function attachModalEvents() {
+  const backdrop = app.querySelector(".modal-backdrop");
+  if (!backdrop) return;
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop || event.target.closest('[data-action="close-modal"]')) {
+      state.modal = null;
+      state.editingOrder = false;
+      render();
+    }
+  });
+  app.querySelector("#edit-order-form")?.addEventListener("submit", saveOrderEdits);
+  app.querySelector('[data-action="edit-order"]')?.addEventListener("click", async () => {
+    state.editingOrder = true;
+    await render();
+  });
+  app.querySelector('[data-action="cancel-edit"]')?.addEventListener("click", async () => {
+    state.editingOrder = false;
+    await render();
+  });
+  app.querySelector('[data-action="delete-order"]')?.addEventListener("click", deleteOrder);
+  app.querySelector('[data-action="save-status"]')?.addEventListener("click", saveStatus);
+  app.querySelector("#detail-status")?.addEventListener("change", (event) => {
+    document.querySelector("#delivery-payment-field")
+      ?.classList.toggle("hidden", event.currentTarget.value !== "Entregado");
+  });
+  app.querySelector("#edit-status")?.addEventListener("change", (event) => {
+    const delivered = event.currentTarget.value === "Entregado";
+    document.querySelector("#edit-payment-field")?.classList.toggle("hidden", !delivered);
+    const paymentMethod = document.querySelector("#edit-payment-method");
+    if (paymentMethod) paymentMethod.required = delivered;
+  });
+  app.querySelector('[data-action="share"]')?.addEventListener("click", shareOrder);
+}
+
+function attachPasswordModalEvents() {
+  const backdrop = app.querySelector(".password-modal-backdrop");
+  if (!backdrop) return;
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop || event.target.closest('[data-action="close-password"]')) {
+      state.passwordDialog = null;
+      render();
+    }
+  });
+  app.querySelector("#password-change-form")?.addEventListener("submit", submitPasswordChange);
+}
+
+async function submitPasswordChange(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('[type="submit"]');
+  const data = Object.fromEntries(new FormData(form));
+  if (data.newPassword.length < 5) {
+    toast("La nueva contraseña debe tener al menos 5 caracteres.", true);
+    return;
+  }
+  if (data.newPassword !== data.confirmPassword) {
+    toast("Las contraseñas no coinciden.", true);
+    return;
+  }
+  button.disabled = true;
+  const isSelf = state.passwordDialog.type === "self";
+  const body = {
+    newPassword: data.newPassword,
+    confirmPassword: data.confirmPassword,
+    ...(isSelf ? { currentPassword: data.currentPassword } : {}),
+  };
+  const url = isSelf ? "/api/account/password" : `/api/riders/${state.passwordDialog.id}/password`;
+  try {
+    const result = await (await api(url, { method: "PATCH", body: JSON.stringify(body) })).json();
+    state.passwordDialog = null;
+    toast(result.message);
+    await render();
+  } catch (error) {
+    toast(error.message, true);
+    button.disabled = false;
+  }
+}
+
+async function saveStatus() {
+  try {
+    const status = document.querySelector("#detail-status").value;
+    const body = { status };
+    if (status === "Entregado") body.paymentMethod = document.querySelector("#delivery-payment-method").value;
+    state.modal = (await (await api(`/api/orders/${state.modal.id}/status`, {
+      method: "PATCH", body: JSON.stringify(body),
+    })).json()).order;
+    toast("Estado del pedido actualizado.");
+    await render();
+  } catch (error) { toast(error.message, true); }
+}
+
+async function saveOrderEdits(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(form));
+    data.fee = Number(data.fee);
+    data.riderId = Number(data.riderId);
+    state.modal = (await (await api(`/api/orders/${state.modal.id}`, {
+      method: "PATCH", body: JSON.stringify(data),
+    })).json()).order;
+    state.editingOrder = false;
+    toast("Pedido actualizado correctamente. Los saldos se recalcularon.");
+    await render();
+  } catch (error) {
+    toast(error.message, true);
+    button.disabled = false;
+  }
+}
+
+async function deleteOrder() {
+  const order = state.modal;
+  if (!window.confirm(`¿Eliminar permanentemente el pedido ${order.code}? Esta acción también actualizará los saldos.`)) return;
+  try {
+    await api(`/api/orders/${order.id}`, { method: "DELETE" });
+    state.modal = null;
+    state.editingOrder = false;
+    toast(`Pedido ${order.code} eliminado.`);
+    await render();
+  } catch (error) { toast(error.message, true); }
+}
+
+function shareOrder() {
+  window.open(createWhatsAppUrl(state.modal), "_blank", "noopener,noreferrer");
+}
+
+async function downloadReport() {
+  const month = document.querySelector("#report-month").value;
+  if (!month) return toast("Selecciona el mes del reporte.", true);
+  const params = new URLSearchParams({ month });
+  const riderId = document.querySelector("#report-rider")?.value;
+  if (riderId) params.set("riderId", riderId);
+  try {
+    const response = await api(`/api/reports/monthly?${params}`);
+    const blob = await response.blob();
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const filename = disposition.match(/filename="([^"]+)"/)?.[1] || `FENIX_Pedidos_${month}.xlsx`;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toast("Reporte Excel descargado.");
+  } catch (error) { toast(error.message, true); }
+}
+
+async function clearFilters() {
+  state.filters = {};
+  await render();
+}
+
+async function logout() {
+  try {
+    await api("/api/logout", { method: "POST" });
+    state.user = null;
+    state.page = "home";
+    state.filters = {};
+    state.modal = null;
+    state.editingOrder = false;
+    state.passwordDialog = null;
+    showLogin();
+  } catch (error) { toast(error.message, true); }
+}
+
+async function boot() {
+  try {
+    state.user = (await (await api("/api/me")).json()).user;
+    await render();
+  } catch {
+    state.user = null;
+    showLogin();
+  }
+}
+
+boot();

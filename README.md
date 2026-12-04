@@ -1,0 +1,105 @@
+# FENIX Delivery
+
+Aplicación web en español para registrar, asignar y seguir pedidos de delivery, compartirlos por WhatsApp y descargar reportes mensuales en Excel.
+
+## Ejecución rápida con Docker y PostgreSQL
+
+Requiere Docker Desktop con Docker Compose.
+
+1. Copia el archivo de variables de ejemplo y crea una contraseña aleatoria:
+
+```powershell
+Copy-Item .env.example .env
+$secret = node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+(Get-Content .env) -replace '^POSTGRES_PASSWORD=.*$', "POSTGRES_PASSWORD=$secret" | Set-Content .env
+```
+
+2. Construye e inicia la aplicación y PostgreSQL:
+
+```powershell
+docker compose up -d --build
+```
+
+La aplicación aplica las migraciones al iniciar. Espera a que los servicios estén saludables:
+
+```powershell
+docker compose ps
+```
+
+3. Crea la primera cuenta de administrador. Elige un usuario y contraseña propios:
+
+```powershell
+$env:ADMIN_USERNAME = "admin"
+$env:ADMIN_NAME = "Administrador"
+$env:ADMIN_PASSWORD = "Reemplaza-por-una-clave-larga-2026!"
+docker compose exec -e "ADMIN_USERNAME=$env:ADMIN_USERNAME" -e "ADMIN_NAME=$env:ADMIN_NAME" -e "ADMIN_PASSWORD=$env:ADMIN_PASSWORD" app npm run create-admin
+Remove-Item Env:ADMIN_USERNAME,Env:ADMIN_NAME,Env:ADMIN_PASSWORD
+```
+
+Abre `http://localhost:3000`. Usa una contraseña de administrador de 12 a 128 caracteres.
+
+Los pedidos y cuentas se guardan en PostgreSQL en el volumen Docker `postgres_data`. `docker compose down` detiene los servicios sin borrar la información. **No uses `docker compose down -v` si quieres conservar la base de datos.**
+
+El Compose local deja `COOKIE_SECURE=false` para que el inicio de sesión funcione en `http://localhost:3000`. En un despliegue servido directamente por HTTPS, configura `COOKIE_SECURE=true` en `.env`.
+
+Comandos útiles:
+
+```powershell
+docker compose logs -f app
+docker compose logs -f db
+docker compose down
+```
+
+## Desarrollo local con SQLite
+
+Para ejecutar sin Docker, necesitas Node.js 20 o superior y npm:
+
+```powershell
+npm install
+$env:ADMIN_USERNAME = "admin"
+$env:ADMIN_NAME = "Administrador"
+$env:ADMIN_PASSWORD = "Reemplaza-por-una-clave-larga-2026!"
+npm run create-admin
+Remove-Item Env:ADMIN_USERNAME,Env:ADMIN_NAME,Env:ADMIN_PASSWORD
+npm start
+```
+
+Sin `DATABASE_URL`, los datos persistentes de desarrollo se guardan en `data/fenix.sqlite`. La cuenta inicial se crea desde la terminal; no existe una contraseña predeterminada. Configura `DATABASE_PATH` para elegir otra ubicación SQLite.
+
+Para producción, sirve la aplicación detrás de HTTPS y configura `NODE_ENV=production` para habilitar la cookie segura.
+
+Configura `PORT` para cambiar el puerto y `DATABASE_PATH` para elegir otra ruta de base de datos. Para producción, sirve la aplicación detrás de HTTPS y configura `NODE_ENV=production` para habilitar la cookie segura.
+
+## Funcionalidades
+
+- Roles administrador y motorizado, con autorización verificada en cada endpoint.
+- Administración de cuentas de motorizados, asignación/reasignación y seguimiento de pedidos.
+- El dashboard administrativo muestra una tarjeta por motorizado con usuario, estado, fecha de alta y deuda pendiente; no expone contraseñas.
+- Los dashboards, pedidos, formularios, filtros, listas, modales y navegación tienen transiciones y efectos 3D adaptables; respetan la preferencia del dispositivo por reducir movimiento.
+- El administrador puede cambiar su propia contraseña y restablecer la de los motorizados; las contraseñas nuevas requieren mínimo 5 caracteres y validación de confirmación.
+- La navegación principal se muestra en un menú lateral en pantallas grandes y se adapta a una barra desplazable en móviles, con animación 3D y respeto por la preferencia de movimiento reducido.
+- El administrador puede cambiar su propia contraseña y restablecer la de los motorizados; las contraseñas nuevas requieren mínimo 5 caracteres y validación de confirmación.
+- Los administradores pueden editar o eliminar pedidos, incluso entregados; al cambiar tarifa, motorizado o método de pago, los saldos se recalculan.
+- Los motorizados consultan sus pedidos y el resumen diario/mensual; el saldo neto compara el 80% acumulado por Yape contra la deuda pendiente por efectivo. Solo administradores pueden registrar pedidos y abonos.
+- Al entregar, se registra si el cliente pagó por Yape o en efectivo. Yape genera un acumulado de 80% que la empresa debe al motorizado; el efectivo suma el 20% de la tarifa al saldo pendiente que el motorizado debe a la empresa. En ambos casos la ganancia del motorizado es 80%. Los abonos parciales a la empresa los registra el administrador y reducen ese saldo.
+- Pedidos con códigos correlativos mensuales (FX-01, FX-02...), fechas automáticas, tarifa en soles y estados Pendiente, En camino, Entregado y Cancelado. La numeración se reinicia cada mes, por lo que un código puede repetirse en meses distintos. La referencia y la descripción son opcionales.
+- Filtros de búsqueda, fecha, estado y motorizado.
+- Compartir detalles del pedido mediante WhatsApp; el usuario elige el chat y confirma el envío en WhatsApp.
+- El mensaje de WhatsApp organiza compra/recojo y entrega con sus teléfonos y direcciones, comprobante (boleta/factura), tarifa, estado y detalles opcionales del pedido.
+- Excel mensual con hojas `Pedidos` y `Resumen`; para motorizados, el servidor limita los datos a sus propios pedidos. Los meses se calculan usando la zona horaria `America/Lima`. Los pedidos cancelados se cuentan y no suman a la tarifa entregada.
+
+## Migraciones y base de datos
+
+Las migraciones versionadas de SQLite están en `migrations/` y las de PostgreSQL en `migrations/postgres/`. Se aplican automáticamente al iniciar el servidor o crear el administrador. Configurar `DATABASE_URL` selecciona PostgreSQL; de lo contrario, se usa SQLite.
+
+Docker crea una base PostgreSQL nueva y no importa automáticamente los datos de un archivo SQLite existente.
+
+## Marca
+
+El logo oficial se sirve desde `public/fenix-logo.png` y aparece en el acceso y el encabezado del sistema.
+
+## Verificación
+
+```powershell
+npm test
+```

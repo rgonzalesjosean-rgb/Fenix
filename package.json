@@ -1,0 +1,22 @@
+{
+  "name": "fenix-delivery",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gestión de pedidos para FENIX Delivery",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "create-admin": "node scripts/create-admin.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.2.0",
+    "exceljs": "^4.4.0",
+    "express": "^5.1.0",
+    "pg": "^8.23.1"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
+  }
+}
