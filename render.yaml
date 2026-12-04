@@ -1,0 +1,21 @@
+databases:
+  - name: fenix-postgres
+    databaseName: fenix_delivery
+    plan: free
+
+services:
+  - type: web
+    name: fenix-delivery
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: fenix-postgres
+          property: connectionString

@@ -94,6 +94,33 @@ Las migraciones versionadas de SQLite están en `migrations/` y las de PostgreSQ
 
 Docker crea una base PostgreSQL nueva y no importa automáticamente los datos de un archivo SQLite existente.
 
+## Despliegue en Render
+
+El repositorio incluye `render.yaml` como Blueprint. Para desplegarlo:
+
+1. Sube el proyecto a GitHub y abre [Render](https://dashboard.render.com/).
+2. En **Blueprints**, selecciona **New Blueprint**, conecta el repositorio y acepta los recursos que Render detecte.
+3. Render creará el servicio web `fenix-delivery` y la base PostgreSQL `fenix-postgres`.
+4. Espera a que finalice el primer despliegue y abre el servicio para ver su URL HTTPS.
+
+Después del despliegue, abre **Shell** en el servicio web y crea la cuenta administradora una sola vez:
+
+```sh
+export ADMIN_USERNAME="admin"
+export ADMIN_NAME="Administrador"
+export ADMIN_PASSWORD="Reemplaza-por-una-clave-larga"
+npm run create-admin
+```
+
+La contraseña debe tener entre 12 y 128 caracteres. El usuario puede contener letras, números, puntos, guiones bajos o guiones, y debe tener entre 3 y 40 caracteres.
+
+Variables configuradas por el Blueprint:
+
+- `DATABASE_URL`: URL de la base PostgreSQL creada por Render.
+- `NODE_ENV=production`
+- `COOKIE_SECURE=true`
+- `PORT`: lo asigna automáticamente Render.
+
 ## Marca
 
 El logo oficial se sirve desde `public/fenix-logo.png` y aparece en el acceso y el encabezado del sistema.
