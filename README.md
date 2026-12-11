@@ -94,6 +94,34 @@ Las migraciones versionadas de SQLite están en `migrations/` y las de PostgreSQ
 
 Docker crea una base PostgreSQL nueva y no importa automáticamente los datos de un archivo SQLite existente.
 
+## Respaldo de Neon y paso a producción
+
+La base actual de FENIX está en PostgreSQL en Neon. Si solo cambia el dominio o el servidor web, configura `DATABASE_URL` en el nuevo servicio con la conexión a la misma base de Neon y habilita HTTPS y `COOKIE_SECURE=true`. Verifica esa conexión antes del primer arranque para que FENIX use las cuentas y pedidos existentes. El Blueprint de Render que aparece más abajo aprovisiona una base nueva para instalaciones vacías.
+
+Antes del cambio de servidor, exporta la base desde una conexión **directa** de Neon. Necesitas `pg_dump` y `pg_restore` en el `PATH`, de una versión de PostgreSQL igual o posterior a la de la base de origen. En PowerShell, desde la carpeta del proyecto:
+
+```powershell
+$env:BACKUP_DATABASE_URL = Read-Host "Pega la URL directa de la base de Neon" -MaskInput
+try {
+  npm run backup:postgres
+} finally {
+  Remove-Item Env:BACKUP_DATABASE_URL
+}
+```
+
+El comando genera un archivo fechado en `backups/` con el esquema y los datos, y comprueba que `pg_restore` pueda leer su catálogo. Guarda una copia en almacenamiento privado fuera del servidor web. La carpeta se excluye de Git y del contexto de Docker porque el respaldo contiene datos del sistema. La [guía de Neon sobre `pg_dump` y `pg_restore`](https://neon.com/docs/import/migrate-from-postgres) describe la conexión directa y el proceso de migración.
+
+Si también cambias de proveedor o de base, restaura el archivo en una base PostgreSQL **vacía** antes de arrancar FENIX en el destino. Para una conexión PostgreSQL con TLS, puedes indicar el host y el usuario por separado y dejar que `pg_restore` solicite la contraseña:
+
+```powershell
+$env:PGHOST = "host-del-destino"
+$env:PGUSER = "usuario-del-destino"
+$env:PGSSLMODE = "require"
+pg_restore --dbname fenix_delivery --password --single-transaction --no-owner --no-privileges .\backups\fenix-FECHA.dump
+```
+
+Usa el nombre real de la base y del archivo. Después de verificar las cuentas, los pedidos y los abonos en el destino, configura `DATABASE_URL` en producción con esa conexión. Para un traslado definitivo a otra base, toma el respaldo final después de detener los registros y cambios en la base anterior, así el archivo incluye las últimas operaciones.
+
 ## Despliegue en Render
 
 El repositorio incluye `render.yaml` como Blueprint. Para desplegarlo:

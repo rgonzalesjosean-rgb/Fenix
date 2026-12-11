@@ -27,25 +27,32 @@ function context(overrides = {}) {
 test("el administrador ve los detalles de la cuenta y Eliminar en lugar de Desactivar", () => {
   const ctx = context();
   const html = vm.runInContext("renderRiders()", ctx);
-  for (const text of ["Ver datos de la cuenta", "José &lt;Fénix&gt;", "jose.fenix", "Cuenta creada", "S/ 4.50", "Contraseña", "No recuperable", "Cambiar clave"])
+  for (const text of ["Nombre del motorizado", "José &lt;Fénix&gt;", "jose.fenix", "Estado", "Contraseña", "Cámbiala para verla", "Cambiar contraseña"])
     assert.ok(html.includes(text), text);
   assert.match(html, /data-action="delete-rider"/);
   assert.doesNotMatch(html, /data-action="toggle-rider"|>Desactivar</);
+  assert.doesNotMatch(html, /Pendiente a empresa/);
   vm.runInContext("state.user.role = 'rider'", ctx);
   assert.equal(vm.runInContext("renderRiderAccountDetails(rider)", ctx), "");
 });
 
-test("la contraseña recién establecida se muestra escapada y se borra al cerrar sesión", async () => {
+test("la contraseña se carga al volver a Motorizados y se borra al cerrar sesión", async () => {
+  const app = { innerHTML: "" };
+  const requests = [];
   const ctx = context({
-    fetch: async () => ({ ok: true }),
+    document: { querySelector: (selector) => selector === "#app" ? app : null },
+    fetch: async (url) => {
+      requests.push(url);
+      return { ok: true, json: async () => ({ riders: [{ ...rider, assignedPassword: "Prueba<clave>&123" }] }) };
+    },
   });
-  vm.runInContext("state.riderPasswords['7'] = 'Prueba<clave>&123'; showLogin = () => {};", ctx);
-  const html = vm.runInContext("renderRiderAccountDetails(rider)", ctx);
-  assert.ok(html.includes("Prueba&lt;clave&gt;&amp;123"));
-  assert.ok(html.includes("hasta recargar o cerrar esta sesión"));
-  assert.ok(!html.includes("Prueba<clave>"));
+  vm.runInContext("state.page = 'riders'; attachPageEvents = () => {}; showLogin = () => {};", ctx);
+  await vm.runInContext("render()", ctx);
+  assert.deepEqual(requests, ["/api/riders?includeAssignedPasswords=true"]);
+  assert.ok(app.innerHTML.includes("Prueba&lt;clave&gt;&amp;123"));
+  assert.ok(!app.innerHTML.includes("Prueba<clave>"));
   await vm.runInContext("logout()", ctx);
-  assert.equal(vm.runInContext("Object.keys(state.riderPasswords).length", ctx), 0);
+  assert.equal(vm.runInContext("state.riders.length", ctx), 0);
 });
 
 test("cancelar Eliminar no llama al servidor ni modifica cuentas", async () => {
@@ -67,7 +74,7 @@ test("crear cuenta recuerda la contraseña inicial solo si el servidor confirma 
     } };
     vm.runInContext("toast = () => {}; render = async () => {};", ctx);
     await vm.runInContext("createRider(event)", ctx);
-    assert.equal(vm.runInContext("state.riderPasswords['8']", ctx), success ? "Inicial-123456" : undefined);
+    assert.equal(vm.runInContext("state.passwordDialog?.password", ctx), success ? "Inicial-123456" : undefined);
   }
 });
 
@@ -84,7 +91,7 @@ test("restablecer clave permite verla durante la sesión solo cuando se guarda c
     } };
     vm.runInContext("state.passwordDialog = { type: 'rider', id: 7 }; toast = () => {}; render = async () => {};", ctx);
     await vm.runInContext("submitPasswordChange(event)", ctx);
-    assert.equal(vm.runInContext("state.riderPasswords['7']", ctx), success ? "Nueva-12345" : undefined);
+    assert.equal(vm.runInContext("state.passwordDialog?.password", ctx), success ? "Nueva-12345" : undefined);
   }
 });
 
@@ -99,10 +106,9 @@ test("Eliminar usa DELETE y limpia datos de la cuenta solo cuando el servidor co
     },
   });
   ctx.button = button;
-  vm.runInContext("state.riderPasswords['7'] = 'Clave123'; state.paymentRiderId = 7; state.paymentHistory = [1]; toast = () => {}; render = async () => {};", ctx);
+  vm.runInContext("state.paymentRiderId = 7; state.paymentHistory = [1]; toast = () => {}; render = async () => {};", ctx);
   await vm.runInContext("deleteRider(button)", ctx);
   assert.deepEqual(requests, [{ url: "/api/riders/7", method: "DELETE" }]);
-  assert.equal(vm.runInContext("state.riderPasswords['7']", ctx), undefined);
   assert.equal(vm.runInContext("state.paymentRiderId", ctx), null);
   assert.equal(vm.runInContext("state.paymentHistory.length", ctx), 0);
 });
@@ -147,12 +153,12 @@ test("el login conserva el rol recibido y limpia datos de la cuenta anterior", a
     ctx.event = { preventDefault() {}, currentTarget: {
       values: { username: rider.username, password: "Mi-clave-12345" }, querySelector: () => button,
     } };
-    vm.runInContext("state.riderPasswords['99'] = 'OtraCuenta'; state.paymentHistory = [1]; state.modal = { id: 99 }; render = async () => {};", ctx);
+    vm.runInContext("state.riders = [{ id: 99, assignedPassword: 'OtraCuenta' }]; state.paymentHistory = [1]; state.modal = { id: 99 }; render = async () => {};", ctx);
     await vm.runInContext("login(event)", ctx);
     assert.equal(vm.runInContext("state.user.role", ctx), role);
     assert.equal(vm.runInContext("state.ownPassword", ctx), role === "rider" ? "Mi-clave-12345" : null);
     assert.equal(vm.runInContext("state.page", ctx), "home");
-    assert.equal(vm.runInContext("state.riders.length + state.orders.length + state.paymentHistory.length + Object.keys(state.riderPasswords).length", ctx), 0);
+    assert.equal(vm.runInContext("state.riders.length + state.orders.length + state.paymentHistory.length", ctx), 0);
     assert.equal(vm.runInContext("state.modal", ctx), null);
     assert.equal(button.disabled, false);
     if (role === "admin") assert.ok(!vm.runInContext("navItems().some(([page]) => page === 'account')", ctx));

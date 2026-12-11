@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createApp } from "../src/server.js";
 import { hashPassword } from "../src/security.js";
 
 test("administración de motorizados: datos de cuenta, permisos y eliminación con historial protegido", async (t) => {
-  // Base efímera: no abre datos del proyecto ni ejecuta migraciones.
+  // Base efímera: no abre datos del proyecto.
   const connection = new DatabaseSync(":memory:");
   connection.exec(`
     PRAGMA foreign_keys = ON;
@@ -19,6 +20,7 @@ test("administración de motorizados: datos de cuenta, permisos y eliminación c
     CREATE TABLE rider_payments (id INTEGER PRIMARY KEY, rider_id INTEGER NOT NULL REFERENCES users(id),
       created_by INTEGER NOT NULL REFERENCES users(id), amount REAL);
   `);
+  connection.exec(readFileSync(new URL("../migrations/006_rider_session_passwords.sql", import.meta.url), "utf8"));
   const db = {
     get: (sql, params = []) => connection.prepare(sql).get(...params),
     all: (sql, params = []) => connection.prepare(sql).all(...params),
@@ -97,6 +99,7 @@ test("administración de motorizados: datos de cuenta, permisos y eliminación c
       for (const rider of [created, ...riders]) {
         assert.ok(!Object.hasOwn(rider, "password_hash"));
         assert.ok(!Object.hasOwn(rider, "password"));
+        assert.ok(!Object.hasOwn(rider, "assignedPassword"));
       }
     });
     await t.test("eliminar borra la cuenta sin historial y cierra sus sesiones por cascada", async () => {

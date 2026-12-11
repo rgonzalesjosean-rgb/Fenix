@@ -106,6 +106,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .nav-button.active .nav-index, .nav-button.active .nav-chevron { color: #ff9a54; }
 .nav-button.active:hover { transform: perspective(800px) rotateY(-5deg) translateX(5px) translateZ(6px); }
 .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin-bottom: 24px; }
+@media (min-width: 1100px) {
+  .admin-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
 .stat-card, .panel, .order-card { background: var(--paper); border: 1px solid #e8e8e6; border-radius: 13px; }
 .stat-card { padding: 17px 18px; }
 .stat-card span { color: var(--muted); font-size: 12px; }
@@ -149,6 +152,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .panel-heading { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 18px; }
 .panel-heading h2 { margin: 0; font: 700 17px "Segoe UI", Arial, sans-serif; }
 .panel-heading p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.order-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.order-tabs .btn[aria-selected="true"] { color: var(--orange-dark); border-color: #f3d0b8; background: #fff0e4; }
 .activity-list { display: grid; gap: 10px; }
 .activity-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid #f0f0ef; transition: padding .18s, background .18s, transform .18s; animation: row-enter .36s ease both; }
 .activity-row:hover { padding-right: 8px; padding-left: 8px; border-radius: 9px; background: #faf8f6; transform: translateX(2px); }
@@ -241,20 +246,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .form-section-title { grid-column: 1 / -1; margin: 4px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .8rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
 .form-footer { display: flex; justify-content: flex-end; gap: 9px; padding-top: 7px; }
 .rider-list { display: grid; gap: 9px; }
-.rider-row { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(145deg, #fff, #fafaf9); transform: perspective(1000px) rotateX(var(--section-tilt-x, 0deg)) rotateY(var(--section-tilt-y, 0deg)); transform-style: preserve-3d; transition: transform .2s, box-shadow .2s, border-color .2s; animation: row-enter .38s ease both; }
+.rider-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 15px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: linear-gradient(145deg, #fff, #fafaf9); transform: perspective(1000px) rotateX(var(--section-tilt-x, 0deg)) rotateY(var(--section-tilt-y, 0deg)); transform-style: preserve-3d; transition: transform .2s, box-shadow .2s, border-color .2s; animation: row-enter .38s ease both; }
 .rider-row:hover { border-color: #efc8ad; box-shadow: 0 12px 23px rgba(20,20,20,.08); transform: perspective(1000px) rotateX(calc(var(--section-tilt-x, 0deg) + 1deg)) rotateY(calc(var(--section-tilt-y, 0deg) - .6deg)) translateY(-2px) translateZ(3px); }
 .rider-row:hover .avatar { transform: translateZ(10px) rotate(-5deg) scale(1.05); box-shadow: 0 7px 15px rgba(249,115,22,.16); }
 .rider-row:nth-child(2) { animation-delay: .04s; }
 .rider-row:nth-child(3) { animation-delay: .08s; }
 .rider-row:nth-child(4) { animation-delay: .12s; }
-.rider-info { display: flex; gap: 12px; align-items: center; }
+.rider-info { display: flex; flex: 1 1 365px; min-width: 0; gap: 12px; align-items: center; }
+.rider-info .avatar { flex: 0 0 auto; }
 .avatar { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 12px; background: #fff1e7; color: #b6480a; font-weight: 700; transition: transform .18s, box-shadow .18s; }
-.rider-info strong { display: block; font-size: 13px; }
-.rider-info span { color: var(--muted); font-size: 11px; }
-.rider-row > .rider-info { flex: 1; min-width: 0; align-items: flex-start; }
-.rider-row > .rider-actions { align-self: flex-start; }
-.rider-info > div:last-child { min-width: 0; }
-.rider-info .avatar { flex-shrink: 0; }
 .rider-account-access { position: relative; z-index: 1; margin-top: 12px; font-size: 12px; overflow-wrap: anywhere; }
 .rider-account-access summary { cursor: pointer; color: var(--orange-dark); font-weight: 700; }
 .rider-account-data { display: grid; gap: 10px; margin: 12px 0; }
@@ -264,6 +264,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .rider-account-data code { white-space: pre-wrap; }
 .rider-account-data small { display: block; margin-top: 4px; color: var(--muted); line-height: 1.5; }
 .rider-account-data strong { font-size: inherit; }
+.rider-details { display: flex; min-width: 0; flex-wrap: wrap; gap: 8px 16px; margin: 0; }
+.rider-details dt { color: var(--muted); font-size: 11px; }
+.rider-details dd { margin: 3px 0 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.rider-password { white-space: break-spaces; }
+.rider-details .rider-state { margin: 0; }
 .rider-state { display: inline-block; margin-left: 8px; padding: 3px 7px; border-radius: 99px; font-size: 10px; font-weight: 700; }
 .rider-state.active { color: #176b3a; background: #e5f6ea; }
 .rider-state.inactive { color: #777; background: #eee; }
@@ -375,8 +380,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .form-footer { flex-direction: column-reverse; }
   .form-footer .btn { width: 100%; min-height: 46px; }
   .rider-row { align-items: flex-start; flex-direction: column; }
-  .rider-info, .rider-info > div:last-child { min-width: 0; }
-  .rider-info { width: 100%; }
+  .rider-info { flex: auto; width: 100%; }
   .rider-actions { width: 100%; flex-direction: row; align-items: flex-start; justify-content: flex-start; }
   .rider-actions .btn { flex: 1 1 105px; align-self: auto; }
   .order-card { grid-template-columns: minmax(0, 1fr); }

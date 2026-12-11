@@ -259,7 +259,7 @@ test("el administrador puede registrar pedidos sin referencia ni descripción", 
   assert.equal(order.description, "");
 });
 
-test("Yape genera ganancia del motorizado, pero no deuda con la empresa", async () => {
+test("el 80% de Yape compensa la comisión de los pedidos en efectivo", async () => {
   const order = await createOrder(adminCookie, secondRiderId, "Cliente Yape", 10);
   const delivery = await request(`/api/orders/${order.id}/status`, secondRiderCookie, {
     method: "PATCH",
@@ -278,9 +278,20 @@ test("Yape genera ganancia del motorizado, pero no deuda con la empresa", async 
   const summaryResponse = await request(`/api/summary?month=${month}`, secondRiderCookie);
   const summary = (await summaryResponse.json()).summary;
   assert.equal(summary.earningsTotal, 18);
-  assert.equal(summary.companyDue, 2.5);
+  assert.equal(summary.companyDue, 0);
   assert.equal(summary.companyOwesRider, 8);
   assert.equal(summary.netCompanyBalance, 5.5);
+  const { riders } = await (await request("/api/riders", adminCookie)).json();
+  const rider = riders.find(({ id }) => id === secondRiderId);
+  assert.equal(rider.company_due, 0);
+  assert.equal(rider.net_company_balance, 5.5);
+
+  const payment = await request(`/api/riders/${secondRiderId}/payments`, adminCookie, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ amount: 1 }),
+  });
+  assert.equal(payment.status, 400);
 });
 
 test("solo el administrador puede editar o eliminar pedidos entregados y se recalculan sus saldos", async () => {
@@ -327,7 +338,7 @@ test("solo el administrador puede editar o eliminar pedidos entregados y se reca
 
   const summaryResponse = await request(`/api/summary?month=${month}`, secondRiderCookie);
   const summary = (await summaryResponse.json()).summary;
-  assert.equal(summary.companyDue, 8.5);
+  assert.equal(summary.companyDue, 0.5);
   assert.equal(summary.companyOwesRider, 8);
   assert.equal(summary.netCompanyBalance, -0.5);
   const previousRiderSummary = await request(`/api/summary?month=${month}`, firstRiderCookie);
@@ -338,7 +349,7 @@ test("solo el administrador puede editar o eliminar pedidos entregados y se reca
   assert.equal((await request(`/api/orders/${order.id}`, adminCookie)).status, 404);
   const afterDelete = await request(`/api/summary?month=${month}`, secondRiderCookie);
   const deletedSummary = (await afterDelete.json()).summary;
-  assert.equal(deletedSummary.companyDue, 2.5);
+  assert.equal(deletedSummary.companyDue, 0);
   assert.equal(deletedSummary.netCompanyBalance, 5.5);
 });
 
@@ -359,7 +370,67 @@ test("los códigos mensuales cortos siguen siendo consecutivos al registrar pedi
   assert.equal(numbers[1], numbers[0] + 1);
 });
 
+test("el administrador puede asignarse pedidos y su resumen aplica el mismo reparto y saldo", async () => {
+  const { user } = await (await request("/api/me", adminCookie)).json();
+  assert.equal(user.role, "admin");
+
+  const cash = await createOrder(adminCookie, user.id, "Entrega propia en efectivo", 8);
+  const yape = await createOrder(adminCookie, firstRiderId, "Entrega propia por Yape", 6);
+  const assigned = await request(`/api/orders/${yape.id}/assign`, adminCookie, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ riderId: user.id }),
+  });
+  assert.equal(assigned.status, 200);
+
+  for (const [order, paymentMethod] of [[cash, "Efectivo"], [yape, "Yape"]]) {
+    const delivered = await request(`/api/orders/${order.id}`, adminCookie, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customerName: order.customer_name,
+        pickupPhone: order.pickup_phone,
+        deliveryPhone: order.delivery_phone,
+        pickupAddress: order.pickup_address,
+        deliveryAddress: order.delivery_address,
+        fee: order.fee,
+        riderId: user.id,
+        status: "Entregado",
+        paymentMethod,
+      }),
+    });
+    assert.equal(delivered.status, 200);
+    const deliveredOrder = (await delivered.json()).order;
+    assert.equal(deliveredOrder.rider_id, user.id);
+    assert.equal(deliveredOrder.rider_role, "admin");
+    assert.equal((await request(`/api/orders/${order.id}`, firstRiderCookie)).status, 404);
+  }
+
+  const { orders } = await (await request("/api/orders", adminCookie)).json();
+  assert.equal(orders.find(({ id }) => id === cash.id).rider_role, "admin");
+  assert.equal(orders.find(({ id }) => id === orderId).rider_role, "rider");
+
+  const response = await request(`/api/summary?month=${month}`, adminCookie);
+  assert.equal(response.status, 200);
+  const { summary } = await response.json();
+  assert.equal(summary.deliveredMonth, 2);
+  assert.equal(summary.earningsTotal, 11.2);
+  assert.equal(summary.companyMonth, 2.8);
+  assert.equal(summary.companyDue, 0);
+  assert.equal(summary.netCompanyBalance, 3.2);
+
+  const { riders } = await (await request("/api/riders", adminCookie)).json();
+  assert.ok(riders.every((rider) => rider.id !== user.id));
+  assert.equal((await request(`/api/reports/monthly?month=${month}&riderId=${user.id}`, adminCookie)).status, 200);
+});
+
 test("admin valida y cambia su contraseña y puede restablecer la de un motorizado desde cinco caracteres", async () => {
+  const passwordListing = "/api/riders?includeAssignedPasswords=true";
+  const initialPasswords = await request(passwordListing, adminCookie);
+  assert.equal(initialPasswords.headers.get("cache-control"), "no-store");
+  assert.equal((await initialPasswords.json()).riders.find(({ id }) => id === firstRiderId).assignedPassword, "Clave-Segura-2026!");
+  assert.equal((await request(passwordListing, firstRiderCookie)).status, 403);
+
   const selfChange = (currentPassword, newPassword, confirmPassword) => request("/api/account/password", adminCookie, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -382,6 +453,13 @@ test("admin valida y cambia su contraseña y puede restablecer la de un motoriza
     body: JSON.stringify({ newPassword: "rider", confirmPassword: "rider" }),
   });
   assert.equal(reset.status, 200);
+  const afterReload = await request(passwordListing, adminCookie);
+  assert.equal((await afterReload.json()).riders.find(({ id }) => id === firstRiderId).assignedPassword, "rider");
+  const otherSession = await login("admin", "Clave-Segura-2026!");
+  const otherListing = await request(passwordListing, otherSession);
+  assert.ok((await otherListing.json()).riders.every((rider) => !Object.hasOwn(rider, "assignedPassword")));
+  const regularListing = await request("/api/riders", adminCookie);
+  assert.ok((await regularListing.json()).riders.every((rider) => !Object.hasOwn(rider, "assignedPassword")));
   assert.equal((await request("/api/me", firstRiderCookie)).status, 401);
   const riderLogin = await request("/api/login", null, {
     method: "POST",
@@ -399,4 +477,6 @@ test("admin valida y cambia su contraseña y puede restablecer la de un motoriza
     body: JSON.stringify({ username: "admin", password: "admin5" }),
   });
   assert.equal(adminLogin.status, 200);
+  assert.equal((await request("/api/logout", adminCookie, { method: "POST" })).status, 200);
+  assert.equal((await request(passwordListing, adminCookie)).status, 401);
 });

@@ -4,6 +4,7 @@ const app = document.querySelector("#app");
 const state = {
   user: null,
   page: "home",
+  orderTab: "list",
   riders: [],
   orders: [],
   modal: null,
@@ -13,7 +14,6 @@ const state = {
   summaryMonth: null,
   paymentRiderId: null,
   paymentHistory: [],
-  riderPasswords: {},
   ownPassword: null,
   riderSummary: null,
 };
@@ -72,6 +72,7 @@ function toast(message, error = false) {
 }
 
 function showLogin() {
+  state.riders = [];
   app.innerHTML = `
     <main class="login-screen">
       <section class="login-art" aria-label="FENIX Delivery">
@@ -118,7 +119,6 @@ async function login(event) {
     const response = await api("/api/login", { method: "POST", body: JSON.stringify(data) });
     state.user = (await response.json()).user;
     state.ownPassword = state.user.role === "rider" ? data.password : null;
-    state.riderPasswords = {};
     state.riders = [];
     state.orders = [];
     state.riderSummary = null;
@@ -142,7 +142,6 @@ function navItems() {
     ["home", "Inicio"],
     ["orders", state.user.role === "rider" ? "Mis pedidos" : "Pedidos"],
     ...(state.user.role === "rider" ? [["account", "Mi cuenta"]] : []),
-    ...(state.user.role === "admin" ? [["new-order", "Registrar pedido"]] : []),
     ...(state.user.role === "admin" ? [["riders", "Motorizados"]] : []),
   ];
 }
@@ -152,7 +151,11 @@ async function render() {
   try {
     if (state.user.role === "rider" && !["home", "orders", "account"].includes(state.page)) state.page = "home";
     if (state.user.role === "admin") {
-      state.riders = (await (await api("/api/riders")).json()).riders;
+      const admin = state.user;
+      const url = state.page === "riders" ? "/api/riders?includeAssignedPasswords=true" : "/api/riders";
+      const { riders } = await (await api(url)).json();
+      if (state.user !== admin) return;
+      state.riders = riders;
     }
     if ((state.page === "home" && state.user.role === "admin") || state.page === "orders") await loadOrders();
     if (["home", "account"].includes(state.page) && state.user.role === "rider") {
@@ -172,7 +175,7 @@ async function render() {
           </main>
         </div>
         ${state.modal ? renderModal() : ""}
-        ${state.passwordDialog ? renderPasswordModal() : ""}
+        ${state.user.role === "admin" && state.passwordDialog ? renderPasswordModal() : ""}
       </div>`;
     attachPageEvents();
   } catch (error) {
@@ -183,7 +186,9 @@ async function render() {
 
 async function loadOrders() {
   const params = new URLSearchParams();
-  Object.entries(state.filters).forEach(([key, value]) => { if (value) params.set(key, value); });
+  if (state.page === "orders") {
+    Object.entries(state.filters).forEach(([key, value]) => { if (value) params.set(key, value); });
+  }
   state.orders = (await (await api(`/api/orders${params.size ? `?${params}` : ""}`)).json()).orders;
 }
 
@@ -193,39 +198,67 @@ function pageHeading(title, description, action = "") {
 
 function renderPage() {
   if (state.page === "account" && state.user.role === "rider") return renderOwnAccount();
-  if (state.page === "new-order" && state.user.role === "admin") return renderOrderForm();
   if (state.page === "riders" && state.user.role === "admin") return renderRiders();
   if (state.page === "orders") return renderOrdersPage();
   return renderHome();
 }
 
+function deliveryCommissionCents(fee) {
+  const feeCents = Math.round(Number(fee) * 100);
+  return Math.round(feeCents * 0.2);
+}
+
 function renderHome() {
   if (state.user.role === "rider") return renderRiderHome();
   const orders = state.orders;
+  const companyCommission = orders.reduce((total, order) => {
+    if (order.rider_role !== "rider") return total;
+    return total + deliveryCommissionCents(order.fee);
+  }, 0) / 100;
   const counts = {
     total: orders.length,
     pending: orders.filter((order) => order.status === "Pendiente").length,
     moving: orders.filter((order) => order.status === "En camino").length,
     delivered: orders.filter((order) => order.status === "Entregado").length,
   };
-  const title = state.user.role === "admin" ? "Panel de control" : `Hola, ${escapeHtml(state.user.name.split(" ")[0])}`;
-  return `${pageHeading(title, state.user.role === "admin" ? "Un vistazo rápido a la operación de hoy." : "Aquí tienes el resumen de tus entregas.")}
-    <section class="stats-grid dashboard-stats" aria-label="Resumen de pedidos">
+  return `${pageHeading("Panel de control", "La ganancia de la empresa suma el 20 % de cada pedido asignado a un motorizado.")}
+    <section class="stats-grid dashboard-stats admin-stats" aria-label="Resumen de pedidos y comisiones">
       ${statCard("Pedidos", counts.total, "📦", "orange")}${statCard("Pendientes", counts.pending, "⏳", "amber")}${statCard("En camino", counts.moving, "🛵", "blue")}${statCard("Entregados", counts.delivered, "✅", "green")}
+      ${statCard("Vas ganando hasta el momento", soles(companyCommission), "💰", "violet")}
     </section>
     <section class="panel dashboard-panel quick-actions"><div class="panel-heading"><div><h2>Accesos rápidos</h2><p>Lo que necesitas, a un toque</p></div></div>
       <div class="quick-action-grid">
-        <button class="quick-action quick-action-primary" data-page="new-order"><span class="quick-action-icon" aria-hidden="true">＋</span><span class="quick-action-copy"><strong>Registrar pedido</strong><small>Crear y asignar una entrega</small></span><span class="quick-action-arrow" aria-hidden="true">↗</span></button>
+        <button class="quick-action quick-action-primary" data-page="orders" data-open-order-form><span class="quick-action-icon" aria-hidden="true">＋</span><span class="quick-action-copy"><strong>Registrar pedido</strong><small>Crear y asignar una entrega</small></span><span class="quick-action-arrow" aria-hidden="true">↗</span></button>
         <button class="quick-action" data-page="orders"><span class="quick-action-icon" aria-hidden="true">🔎</span><span class="quick-action-copy"><strong>Consultar pedidos</strong><small>Buscar y seguir estados</small></span><span class="quick-action-arrow" aria-hidden="true">↗</span></button>
         <button class="quick-action" data-page="riders"><span class="quick-action-icon" aria-hidden="true">🛵</span><span class="quick-action-copy"><strong>Motorizados</strong><small>Gestionar cuentas y equipo</small></span><span class="quick-action-arrow" aria-hidden="true">↗</span></button>
       </div>
     </section>
+    ${renderAdminRiderCard()}
     <section class="panel dashboard-panel rider-dashboard-panel">
       <div class="panel-heading"><div><h2>Cuentas de motorizados</h2><p>${state.riders.length} cuentas registradas por administración</p></div><button class="btn btn-outline btn-small" data-page="riders">Administrar cuentas</button></div>
       <div class="rider-dashboard-grid">${state.riders.length
     ? state.riders.map(renderRiderAccountCard).join("")
     : `<div class="empty-state"><strong>Aún no hay cuentas de motorizados</strong>Al crear una cuenta, sus datos aparecerán aquí.</div>`}</div>
     </section>`;
+}
+
+function renderAdminRiderCard() {
+  const delivered = state.orders.filter((order) =>
+    order.status === "Entregado" && String(order.rider_id) === String(state.user.id),
+  );
+  const totalCents = delivered.reduce((sum, order) => sum + Math.round(Number(order.fee) * 100), 0);
+  const paidCommissionCents = delivered.reduce((sum, order) => {
+    if (order.payment_method !== "Yape" && order.payment_method !== "Efectivo") return sum;
+    return sum + deliveryCommissionCents(order.fee);
+  }, 0);
+  return `<section class="panel dashboard-panel rider-dashboard-panel" aria-labelledby="admin-rider-title">
+    <div class="panel-heading"><div><h2 id="admin-rider-title">Cuenta administrador como motorizado</h2><p>${escapeHtml(state.user.name)} · @${escapeHtml(state.user.username)}</p></div></div>
+    <div class="rider-account-details">
+      <div><span>Pedidos entregados</span><strong>${delivered.length}</strong></div>
+      <div><span>Total de pago de delivery</span><strong>${soles(totalCents / 100)}</strong></div>
+      <div><span>Comisión de pedidos pagados (20 %)</span><strong>${soles(paidCommissionCents / 100)}</strong></div>
+    </div>
+  </section>`;
 }
 
 function renderRiderAccountCard(rider) {
@@ -237,7 +270,7 @@ function renderRiderAccountCard(rider) {
     </div>
     <div class="rider-account-details">
       <div><span>Cuenta creada</span><strong>${dateTime(rider.created_at)}</strong></div>
-      <div><span>Debe a empresa</span><strong>${soles(rider.company_due)}</strong></div>
+      <div><span>${rider.net_company_balance > 0 ? "Empresa le debe" : "Debe a empresa"}</span><strong>${soles(Math.abs(rider.net_company_balance))}</strong></div>
     </div>
     ${renderRiderAccountDetails(rider)}
   </article>`;
@@ -247,10 +280,7 @@ function renderRiderAccountDetails(rider) {
   const admin = state.user.role === "admin";
   const ownAccount = state.user.role === "rider" && String(rider.id) === String(state.user.id);
   if (!admin && !ownAccount) return "";
-  const password = ownAccount ? state.ownPassword : state.riderPasswords[String(rider.id)];
-  const passwordNote = ownAccount
-    ? "No disponible después de recargar. Vuelve a iniciar sesión para visualizarla."
-    : "Usa Cambiar clave para establecer una nueva y verla en esta sesión.";
+  const password = ownAccount ? state.ownPassword : rider.assignedPassword;
   return `<details class="rider-account-access"${ownAccount ? " open" : ""}><summary>${ownAccount ? "Detalles de mi cuenta" : "Ver datos de la cuenta"}</summary>
     <dl class="rider-account-data">
       <div><dt>Nombre</dt><dd>${escapeHtml(rider.name)}</dd></div>
@@ -258,10 +288,12 @@ function renderRiderAccountDetails(rider) {
       <div><dt>Rol</dt><dd>Motorizado</dd></div>
       <div><dt>Estado</dt><dd>${rider.active ? "Activo" : "Desactivado"}</dd></div>
       <div><dt>Cuenta creada</dt><dd>${dateTime(rider.created_at)}</dd></div>
-      <div><dt>Pendiente a empresa</dt><dd>${soles(rider.company_due)}</dd></div>
-      <div><dt>Contraseña</dt><dd>${password ? `<code>${escapeHtml(password)}</code><small>Disponible hasta recargar o cerrar esta sesión.</small>` : `<strong>${ownAccount ? "Protegida" : "No recuperable"}</strong><small>${passwordNote}</small>`}</dd></div>
+      ${ownAccount ? `<div><dt>Pendiente a empresa</dt><dd>${soles(rider.company_due)}</dd></div>` : ""}
+      <div><dt>Contraseña</dt><dd>${password
+        ? `<code>${escapeHtml(password)}</code><small>${ownAccount ? "Disponible hasta recargar o cerrar esta sesión." : "Disponible mientras esta sesión esté activa."}</small>`
+        : `<strong>Protegida</strong><small>${ownAccount ? "Vuelve a iniciar sesión para visualizarla." : "Consulta la contraseña asignada en Motorizados."}</small>`}</dd></div>
     </dl>
-    ${admin ? `<button class="btn btn-outline btn-small" data-action="change-rider-password" data-id="${rider.id}" data-name="${escapeHtml(rider.name)}">Cambiar clave</button>` : ""}
+    ${admin ? `<button class="btn btn-outline btn-small" data-action="change-rider-password" data-id="${rider.id}" data-name="${escapeHtml(rider.name)}">Cambiar contraseña</button>` : ""}
   </details>`;
 }
 
@@ -271,17 +303,14 @@ function renderOwnAccount() {
     <section class="panel" aria-label="Datos de mi cuenta">${renderRiderAccountDetails(rider)}</section>`;
 }
 
-function renderRiderRow(rider) {
-  return `<div class="rider-row"><div class="rider-info"><div class="avatar">${escapeHtml(rider.name.trim().slice(0, 1).toUpperCase())}</div><div><strong>${escapeHtml(rider.name)} <span class="rider-state ${rider.active ? "active" : "inactive"}">${rider.active ? "Activo" : "Desactivado"}</span></strong><span>@${escapeHtml(rider.username)} · Pendiente a empresa: ${soles(rider.company_due)}</span>${renderRiderAccountDetails(rider)}</div></div>
-    <div class="rider-actions"><button class="btn btn-outline btn-small" data-action="show-payment" data-id="${rider.id}">Abonos</button><button class="btn btn-danger btn-small" data-action="delete-rider" data-id="${rider.id}" data-name="${escapeHtml(rider.name)}">Eliminar</button></div></div>`;
+function riderBalanceLabel(netBalance) {
+  if (netBalance > 0) return "Empresa te debe";
+  return netBalance < 0 ? "Debes a la empresa" : "Saldos al día";
 }
 
 function renderRiderHome() {
   const summary = state.riderSummary;
   const netBalance = Number(summary.netCompanyBalance);
-  const balanceLabel = netBalance > 0
-    ? "Empresa te debe"
-    : netBalance < 0 ? "Debes a la empresa" : "Saldos al día";
   const balanceIcon = netBalance > 0 ? "🏢" : netBalance < 0 ? "⚠️" : "🤝";
   const balanceTheme = netBalance > 0 ? "violet" : netBalance < 0 ? "red" : "green";
   return `${pageHeading(`Hola, ${escapeHtml(state.user.name.split(" ")[0])}`, "Resumen de pedidos e ingresos por entregas completadas.")}
@@ -294,7 +323,7 @@ function renderRiderHome() {
       ${statCard("Pedidos entregados hoy", summary.deliveredToday, "📦", "orange")}
       ${statCard("Pedidos entregados en el mes", summary.deliveredMonth, "📆", "blue")}
       ${statCard("Ganancia hasta el momento", soles(summary.earningsTotal), "💰", "green")}
-      ${statCard(balanceLabel, soles(Math.abs(netBalance)), balanceIcon, balanceTheme)}
+      ${statCard(riderBalanceLabel(netBalance), soles(Math.abs(netBalance)), balanceIcon, balanceTheme)}
     </section>
     <p class="summary-note">El saldo neto resta tu deuda pendiente por pedidos en <strong>Efectivo</strong> al 80% acumulado de pedidos pagados por <strong>Yape</strong>. Si es positivo, la empresa te debe; si es negativo, debes a la empresa.</p>`;
 }
@@ -307,13 +336,33 @@ function statCard(label, value, icon, theme) {
 }
 
 function renderOrdersPage() {
-  const admin = state.user.role === "admin";
-  const action = admin ? `<button class="btn btn-primary" data-page="new-order">＋ Nuevo pedido</button>` : "";
-  return `${pageHeading(admin ? "Pedidos" : "Mis pedidos", admin ? "Busca, asigna y da seguimiento a todos los pedidos." : "Consulta tus entregas, actualiza su estado y descarga tu reporte.", action)}
-    <section class="report-bar"><div><strong>Reporte mensual en Excel</strong><span>${admin ? "Descarga el reporte general o de un motorizado." : "El archivo incluye únicamente tus pedidos."}</span></div>
+  if (state.user.role === "rider") {
+    return `${pageHeading("Mis pedidos", "Consulta tus entregas, actualiza su estado y descarga tu reporte.")}${renderOrdersList(false)}`;
+  }
+  const isList = state.orderTab === "list";
+  return `${pageHeading("Pedidos", "Busca, asigna y da seguimiento a todos los pedidos.")}
+    <div class="order-tabs" role="tablist" aria-label="Pedidos">
+      <button type="button" class="btn btn-outline" role="tab" id="orders-tab-list" data-order-tab="list" aria-selected="${isList}" aria-controls="orders-panel-list" tabindex="${isList ? 0 : -1}">Listado</button>
+      <button type="button" class="btn btn-outline" role="tab" id="orders-tab-new" data-order-tab="new" aria-selected="${!isList}" aria-controls="orders-panel-new" tabindex="${isList ? -1 : 0}"><span aria-hidden="true">＋</span> Nuevo pedido</button>
+    </div>
+    <div role="tabpanel" id="orders-panel-list" aria-labelledby="orders-tab-list" ${isList ? "" : "hidden"}>
+      ${renderOrdersList(true)}
+    </div>
+    <div role="tabpanel" id="orders-panel-new" aria-labelledby="orders-tab-new" ${isList ? "hidden" : ""}>
+      ${renderOrderForm()}
+    </div>`;
+}
+
+function orderAssignees() {
+  return [...state.riders, { id: state.user.id, name: "Administrador", active: true }];
+}
+
+function renderOrdersList(admin) {
+  const assignees = admin ? orderAssignees() : [];
+  return `<section class="report-bar"><div><strong>Reporte mensual en Excel</strong><span>${admin ? "Descarga el reporte general o de un motorizado." : "El archivo incluye únicamente tus pedidos."}</span></div>
       <div class="report-controls">
         <div class="field"><label for="report-month">Mes del registro</label><input class="filter-control" id="report-month" type="month" value="${peruMonth()}" required></div>
-        ${admin ? `<div class="field"><label for="report-rider">Motorizado</label><select class="filter-control" id="report-rider"><option value="">Reporte general</option>${state.riders.map((rider) => `<option value="${rider.id}">${escapeHtml(rider.name)}</option>`).join("")}</select></div>` : ""}
+        ${admin ? `<div class="field"><label for="report-rider">Motorizado</label><select class="filter-control" id="report-rider"><option value="">Reporte general</option>${assignees.map((rider) => `<option value="${rider.id}">${escapeHtml(rider.name)}</option>`).join("")}</select></div>` : ""}
         <button class="btn btn-dark" data-action="download-report">↓ Descargar Excel</button>
       </div>
     </section>
@@ -322,15 +371,20 @@ function renderOrdersPage() {
       <input class="filter-control" id="filter-from" type="date" aria-label="Desde" value="${escapeHtml(state.filters.from ?? "")}">
       <input class="filter-control" id="filter-to" type="date" aria-label="Hasta" value="${escapeHtml(state.filters.to ?? "")}">
       <select class="filter-control" id="filter-status" aria-label="Filtrar por estado"><option value="">Todos los estados</option>${["Pendiente", "En camino", "Entregado", "Cancelado"].map((item) => `<option${state.filters.status === item ? " selected" : ""}>${item}</option>`).join("")}</select>
-      ${admin ? `<select class="filter-control" id="filter-rider" aria-label="Filtrar por motorizado"><option value="">Todos los motorizados</option>${state.riders.map((rider) => `<option value="${rider.id}"${String(state.filters.riderId ?? "") === String(rider.id) ? " selected" : ""}>${escapeHtml(rider.name)}</option>`).join("")}</select>` : ""}
+      ${admin ? `<select class="filter-control" id="filter-rider" aria-label="Filtrar por motorizado"><option value="">Todos los motorizados</option>${assignees.map((rider) => `<option value="${rider.id}"${String(state.filters.riderId ?? "") === String(rider.id) ? " selected" : ""}>${escapeHtml(rider.name)}</option>`).join("")}</select>` : ""}
       <button class="btn btn-outline btn-small" data-action="clear-filters">Limpiar filtros</button>
     </div>
     <div class="order-list">${state.orders.length ? state.orders.map(renderOrderCard).join("") : `<div class="empty-state"><strong>No encontramos pedidos</strong>Prueba con otros filtros o registra un nuevo pedido.</div>`}</div></section>`;
 }
 
 function renderOrderCard(order) {
+  const assignedToAdmin = order.rider_role === "admin";
+  const title = assignedToAdmin ? "Administrador" : escapeHtml(order.customer_name);
+  const details = state.user.role === "admin"
+    ? `${comandaIcon("🏍️")} Motorizado: ${escapeHtml(order.rider_name)}`
+    : `${comandaIcon("📱")} ${escapeHtml(order.delivery_phone || order.customer_phone)}`;
   return `<article class="order-card">
-    <div><div class="order-code">${comandaIcon("🆔")} ${escapeHtml(order.code)}</div><h3>${comandaIcon("👤")} ${escapeHtml(order.customer_name)}</h3><p>${comandaIcon("📅")} ${dateTime(order.created_at)}<br>${state.user.role === "admin" ? `${comandaIcon("🏍️")} Motorizado: ${escapeHtml(order.rider_name)}` : `${comandaIcon("📱")} ${escapeHtml(order.delivery_phone || order.customer_phone)}`}</p></div>
+    <div><div class="order-code">${comandaIcon("🆔")} ${escapeHtml(order.code)}</div><h3>${comandaIcon("👤")} ${title}</h3><p>${comandaIcon("📅")} ${dateTime(order.created_at)}${assignedToAdmin ? "" : `<br>${details}`}</p></div>
     <div class="order-place"><span><b>${comandaIcon("📍")} Recojo</b> · ${escapeHtml(order.pickup_address)}</span><span><b>${comandaIcon("🏠")} Entrega</b> · ${escapeHtml(order.delivery_address)}</span><span><b>${comandaIcon("💳")} Pago</b> · ${paymentBadge(order)}</span></div>
     <div><span class="status status-${statusClass(order.status)}">${comandaIcon(orderStatusIcon(order.status))} ${escapeHtml(order.status)}</span><div class="order-price" style="margin-top:8px">${comandaIcon("💵")} S/ ${Number(order.fee).toFixed(2)}</div></div>
     <div class="order-actions"><button class="btn btn-outline btn-small" data-action="details" data-id="${order.id}">Ver detalle</button></div>
@@ -338,11 +392,10 @@ function renderOrderCard(order) {
 }
 
 function renderOrderForm() {
-  const admin = state.user.role === "admin";
-  const activeRiders = state.riders.filter((rider) => rider.active);
-  const canCreate = !admin || activeRiders.length > 0;
-  return `${pageHeading("Registrar pedido", admin ? "Completa los datos y asigna un motorizado." : "El pedido quedará asignado automáticamente a tu cuenta.")}
-    <section class="panel"><form id="order-form">
+  const activeRiders = orderAssignees().filter((rider) => rider.active);
+  return `<section class="panel">
+    <div class="panel-heading"><div><h2>Registrar pedido</h2><p>Completa los datos y elige a la persona responsable de la entrega.</p></div></div>
+    <form id="order-form">
       <div class="form-grid">
         <div class="field"><label for="customer-name">Cliente, restaurante o negocio *</label><input id="customer-name" name="customerName" maxlength="120" required placeholder="Persona, restaurante, tienda u otro negocio"></div>
         <div class="field"><label for="receipt-type">Comprobante de compra</label><select id="receipt-type" name="receiptType"><option value="">Sin especificar</option><option>Boleta</option><option>Factura</option></select></div>
@@ -355,17 +408,48 @@ function renderOrderForm() {
         <div class="field"><label for="reference">Referencia <span class="field-hint">(opcional)</span></label><input id="reference" name="reference" maxlength="300" placeholder="Piso, color de puerta, indicaciones"></div>
         <div class="field"><label for="fee">Tarifa de delivery (S/) *</label><input id="fee" name="fee" type="number" min="0" max="100000" step="0.01" required placeholder="0.00"></div>
         <div class="field span-two"><label for="description">Descripción del pedido <span class="field-hint">(opcional)</span></label><textarea id="description" name="description" maxlength="1000" placeholder="¿Qué debe transportar el motorizado?"></textarea></div>
-        ${admin ? `<div class="field span-two"><label for="order-rider">Motorizado responsable *</label><select id="order-rider" name="riderId" required>${activeRiders.map((rider) => `<option value="${rider.id}">${escapeHtml(rider.name)}</option>`).join("")}</select>${activeRiders.length ? "" : `<span class="field-hint">Crea primero una cuenta activa de motorizado.</span>`}</div>` : ""}
+        <div class="field span-two"><label for="order-rider">Responsable de la entrega *</label><select id="order-rider" name="riderId" required>${activeRiders.map((rider) => `<option value="${rider.id}">${escapeHtml(rider.name)}</option>`).join("")}</select></div>
       </div>
-      <div class="form-footer"><button type="button" class="btn btn-outline" data-page="orders">Cancelar</button><button type="submit" class="btn btn-primary" ${canCreate ? "" : "disabled"}>Guardar pedido</button></div>
+      <div class="form-footer"><button type="button" class="btn btn-outline" data-action="cancel-new-order">Cancelar</button><button type="submit" class="btn btn-primary">Guardar pedido</button></div>
     </form></section>`;
 }
 
 function renderRiders() {
   const paymentRider = state.riders.find((rider) => String(rider.id) === String(state.paymentRiderId));
   return `${pageHeading("Motorizados", "Administra las cuentas que pueden recibir pedidos.", `<button class="btn btn-primary" data-action="show-rider-form">＋ Nueva cuenta</button>`)}
-    <section class="panel"><div id="rider-form-container"></div><div class="rider-list">${state.riders.length ? state.riders.map(renderRiderRow).join("") : `<div class="empty-state"><strong>Aún no hay motorizados</strong>Crea una cuenta para empezar a asignar pedidos.</div>`}</div></section>
+    <section class="panel">
+      <div id="rider-form-container"></div>
+      <div class="rider-list">${state.riders.length
+        ? state.riders.map(renderRiderRow).join("")
+        : `<div class="empty-state"><strong>Aún no hay motorizados</strong>Crea una cuenta para empezar a asignar pedidos.</div>`}
+      </div>
+    </section>
     ${paymentRider ? renderPaymentPanel(paymentRider) : ""}`;
+}
+
+function renderRiderRow(rider) {
+  const password = rider.assignedPassword;
+  return `<article class="rider-row">
+    <div class="rider-info">
+      <div class="avatar" aria-hidden="true">${escapeHtml(rider.name.trim().slice(0, 1).toUpperCase())}</div>
+      <dl class="rider-details">
+        <div><dt>Nombre del motorizado</dt><dd>${escapeHtml(rider.name)}</dd></div>
+        <div><dt>Usuario</dt><dd>${escapeHtml(rider.username)}</dd></div>
+        <div>
+          <dt>${password === undefined ? "Contraseña" : "Contraseña asignada en esta sesión"}</dt>
+          ${password === undefined
+            ? "<dd>Cámbiala para verla</dd>"
+            : `<dd class="rider-password">${escapeHtml(password)}</dd>`}
+        </div>
+        <div><dt>Estado</dt><dd><span class="rider-state ${rider.active ? "active" : "inactive"}">${rider.active ? "Activo" : "Desactivado"}</span></dd></div>
+      </dl>
+    </div>
+    <div class="rider-actions">
+      <button type="button" class="btn btn-outline btn-small" data-action="show-payment" data-id="${rider.id}">Abonos</button>
+      <button type="button" class="btn btn-outline btn-small" data-action="change-rider-password" data-id="${rider.id}" data-name="${escapeHtml(rider.name)}">Cambiar contraseña</button>
+      <button type="button" class="btn btn-danger btn-small" data-action="delete-rider" data-id="${rider.id}" data-name="${escapeHtml(rider.name)}">Eliminar</button>
+    </div>
+  </article>`;
 }
 
 function renderPaymentPanel(rider) {
@@ -390,11 +474,24 @@ function renderRiderForm() {
 }
 
 function renderPasswordModal() {
+  if (state.passwordDialog.type === "credentials") {
+    const { rider, password } = state.passwordDialog;
+    return `<div class="modal-backdrop password-modal-backdrop"><section class="modal password-modal" role="dialog" aria-modal="true" aria-labelledby="password-modal-title">
+      <div class="modal-header"><div><h2 id="password-modal-title">Datos de acceso</h2><p>La contraseña sigue visible en la ficha mientras esta sesión esté activa.</p></div><button class="icon-button" data-action="close-password" aria-label="Cerrar">×</button></div>
+      <dl>
+        <dt>Nombre</dt><dd>${escapeHtml(rider.name)}</dd>
+        <dt>Usuario</dt><dd>${escapeHtml(rider.username)}</dd>
+        <dt>Estado</dt><dd>${rider.active ? "Activo" : "Desactivado"}</dd>
+      </dl>
+      <div class="field"><label for="saved-rider-password">Contraseña</label><input id="saved-rider-password" type="text" value="${escapeHtml(password)}" readonly></div>
+      <div class="modal-actions"><button type="button" class="btn btn-primary" data-action="close-password">Cerrar</button></div>
+    </section></div>`;
+  }
   const isSelf = state.passwordDialog.type === "self";
   const title = isSelf ? "Cambiar mi contraseña" : `Cambiar contraseña de ${escapeHtml(state.passwordDialog.name)}`;
   const note = isSelf
     ? "Por seguridad, confirma tu contraseña actual. La nueva debe tener al menos 5 caracteres."
-    : "La nueva contraseña debe tener al menos 5 caracteres. Se cerrarán las sesiones del motorizado.";
+    : "La nueva contraseña debe tener al menos 5 caracteres. Podrás verla al guardar y se cerrarán las sesiones del motorizado.";
   return `<div class="modal-backdrop password-modal-backdrop" data-action="password-backdrop"><section class="modal password-modal" role="dialog" aria-modal="true" aria-labelledby="password-modal-title">
     <div class="modal-header"><div><h2 id="password-modal-title">${title}</h2><p>${note}</p></div><button class="icon-button" data-action="close-password" aria-label="Cerrar">×</button></div>
     <form id="password-change-form">
@@ -409,14 +506,15 @@ function renderPasswordModal() {
 function renderModal() {
   const order = state.modal;
   const admin = state.user.role === "admin";
+  const assignedToAdmin = order.rider_role === "admin";
   if (admin && state.editingOrder) return renderOrderEditModal(order);
   return `<div class="modal-backdrop" data-action="backdrop"><section class="modal comanda-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-    <div class="modal-header"><div><div class="order-code">${comandaIcon("🆔")} ${escapeHtml(order.code)}</div><h2 id="modal-title">${comandaIcon("👤")} ${escapeHtml(order.customer_name)}</h2><p>${comandaIcon("📅")} Registrado ${dateTime(order.created_at)}</p></div><button class="icon-button" data-action="close-modal" aria-label="Cerrar">×</button></div>
+    <div class="modal-header"><div><div class="order-code">${comandaIcon("🆔")} ${escapeHtml(order.code)}</div><h2 id="modal-title">${comandaIcon("👤")} ${assignedToAdmin ? "Administrador" : escapeHtml(order.customer_name)}</h2><p>${comandaIcon("📅")} Registrado ${dateTime(order.created_at)}</p></div><button class="icon-button" data-action="close-modal" aria-label="Cerrar">×</button></div>
     <div class="detail-grid">
       <div class="detail-item"><span>${comandaIcon("📞")} Teléfono de compra/recojo</span><strong>${escapeHtml(order.pickup_phone || order.customer_phone)}</strong></div><div class="detail-item"><span>${comandaIcon("📱")} Teléfono de entrega</span><strong>${escapeHtml(order.delivery_phone || order.customer_phone)}</strong></div>
       <div class="detail-item"><span>${comandaIcon("📍")} Dirección de recojo</span><strong>${escapeHtml(order.pickup_address)}</strong></div><div class="detail-item"><span>${comandaIcon("🏠")} Dirección de entrega</span><strong>${escapeHtml(order.delivery_address)}</strong></div>
       <div class="detail-item"><span>${comandaIcon("🧾")} Comprobante de compra</span><strong>${escapeHtml(order.receipt_type || "Sin especificar")}</strong></div><div class="detail-item"><span>${comandaIcon("💵")} Tarifa</span><strong>S/ ${Number(order.fee).toFixed(2)}</strong></div>
-      <div class="detail-item"><span>${comandaIcon("🚩")} Referencia</span><strong>${escapeHtml(order.reference || "Sin referencia")}</strong></div><div class="detail-item"><span>${comandaIcon("🏍️")} Motorizado</span><strong>${escapeHtml(order.rider_name)}</strong></div>
+      <div class="detail-item"><span>${comandaIcon("🚩")} Referencia</span><strong>${escapeHtml(order.reference || "Sin referencia")}</strong></div><div class="detail-item"><span>${assignedToAdmin ? `${comandaIcon("👤")} Cliente` : `${comandaIcon("🏍️")} Motorizado`}</span><strong>${escapeHtml(assignedToAdmin ? order.customer_name : order.rider_name)}</strong></div>
       <div class="detail-item full"><span>${comandaIcon("📝")} Descripción</span><strong>${escapeHtml(order.description || "Sin descripción")}</strong></div>
       <div class="detail-item"><span>${comandaIcon("💳")} Forma de pago</span><strong>${paymentBadge(order)}</strong></div>
       <div class="detail-item"><span>Estado actual</span><strong><span class="status status-${statusClass(order.status)}">${comandaIcon(orderStatusIcon(order.status))} ${escapeHtml(order.status)}</span></strong></div>
@@ -430,7 +528,11 @@ function renderModal() {
 }
 
 function renderOrderEditModal(order) {
-  const assignedRiders = state.riders.filter((rider) => rider.active || String(rider.id) === String(order.rider_id));
+  const isAssigned = (rider) => String(rider.id) === String(order.rider_id);
+  const assignedRiders = orderAssignees().filter((rider) => rider.active || isAssigned(rider));
+  if (!assignedRiders.some(isAssigned)) {
+    assignedRiders.push({ id: order.rider_id, name: order.rider_role === "admin" ? "Administrador" : order.rider_name, active: true });
+  }
   return `<div class="modal-backdrop" data-action="backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="edit-order-title">
     <div class="modal-header"><div><div class="order-code">${escapeHtml(order.code)}</div><h2 id="edit-order-title">Editar pedido</h2><p>Los cambios en tarifa, motorizado y forma de pago se reflejarán en los saldos.</p></div><button class="icon-button" data-action="close-modal" aria-label="Cerrar">×</button></div>
     <form id="edit-order-form">
@@ -445,7 +547,7 @@ function renderOrderEditModal(order) {
         <div class="field"><label for="edit-delivery">Dirección de entrega *</label><input id="edit-delivery" name="deliveryAddress" maxlength="300" required value="${escapeHtml(order.delivery_address)}"></div>
         <div class="field"><label for="edit-reference">Referencia</label><input id="edit-reference" name="reference" maxlength="300" value="${escapeHtml(order.reference || "")}"></div>
         <div class="field"><label for="edit-fee">Tarifa de delivery (S/) *</label><input id="edit-fee" name="fee" type="number" min="0" max="100000" step="0.01" required value="${Number(order.fee).toFixed(2)}"></div>
-        <div class="field"><label for="edit-rider">Motorizado responsable *</label><select id="edit-rider" name="riderId" required>${assignedRiders.map((rider) => `<option value="${rider.id}"${String(rider.id) === String(order.rider_id) ? " selected" : ""}>${escapeHtml(rider.name)}${rider.active ? "" : " (desactivado)"}</option>`).join("")}</select></div>
+        <div class="field"><label for="edit-rider">Responsable de la entrega *</label><select id="edit-rider" name="riderId" required>${assignedRiders.map((rider) => `<option value="${rider.id}"${isAssigned(rider) ? " selected" : ""}>${escapeHtml(rider.name)}${rider.active ? "" : " (desactivado)"}</option>`).join("")}</select></div>
         <div class="field"><label for="edit-status">Estado *</label><select id="edit-status" name="status" required>${["Pendiente", "En camino", "Entregado", "Cancelado"].map((status) => `<option${order.status === status ? " selected" : ""}>${status}</option>`).join("")}</select></div>
         <div class="field${order.status === "Entregado" ? "" : " hidden"}" id="edit-payment-field"><label for="edit-payment-method">Forma de pago *</label><select id="edit-payment-method" name="paymentMethod" ${order.status === "Entregado" ? "required" : ""}><option value="">Selecciona Yape o Efectivo</option>${["Yape", "Efectivo"].map((method) => `<option value="${method}"${order.payment_method === method ? " selected" : ""}>${method}</option>`).join("")}</select></div>
         <div class="field span-two"><label for="edit-description">Descripción del pedido <span class="field-hint">(opcional)</span></label><textarea id="edit-description" name="description" maxlength="1000">${escapeHtml(order.description || "")}</textarea></div>
@@ -455,19 +557,48 @@ function renderOrderEditModal(order) {
   </section></div>`;
 }
 
+function selectOrderTab(tab) {
+  state.orderTab = tab;
+  app.querySelectorAll("[data-order-tab]").forEach((button) => {
+    const selected = button.dataset.orderTab === tab;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    app.querySelector(`#${button.getAttribute("aria-controls")}`).hidden = !selected;
+  });
+  app.querySelector(`#orders-tab-${tab}`).focus();
+}
+
 function attachPageEvents() {
   app.querySelectorAll("[data-page]").forEach((button) => button.addEventListener("click", async () => {
     state.page = button.dataset.page;
+    const openOrderForm = button.hasAttribute("data-open-order-form");
+    state.orderTab = openOrderForm ? "new" : "list";
     state.modal = null;
     state.editingOrder = false;
     await render();
+    if (openOrderForm) app.querySelector("#orders-tab-new")?.focus();
   }));
+  app.querySelectorAll("[data-order-tab]").forEach((button) => {
+    button.addEventListener("click", () => selectOrderTab(button.dataset.orderTab));
+    button.addEventListener("keydown", (event) => {
+      const otherTab = button.dataset.orderTab === "list" ? "new" : "list";
+      const targetTab = { ArrowLeft: otherTab, ArrowRight: otherTab, Home: "list", End: "new" }[event.key];
+      if (!targetTab) return;
+      event.preventDefault();
+      selectOrderTab(targetTab);
+    });
+  });
   app.querySelector('[data-action="logout"]')?.addEventListener("click", logout);
   app.querySelector('[data-action="change-own-password"]')?.addEventListener("click", async () => {
     state.passwordDialog = { type: "self" };
     await render();
   });
-  app.querySelector("#order-form")?.addEventListener("submit", createOrder);
+  const orderForm = app.querySelector("#order-form");
+  orderForm?.addEventListener("submit", createOrder);
+  orderForm?.querySelector('[data-action="cancel-new-order"]').addEventListener("click", () => {
+    orderForm.reset();
+    selectOrderTab("list");
+  });
   app.querySelector("#rider-form")?.addEventListener("submit", createRider);
   app.querySelector("#payment-form")?.addEventListener("submit", createPayment);
   app.querySelectorAll('[data-action="change-rider-password"]').forEach((button) => {
@@ -568,6 +699,7 @@ async function createOrder(event) {
     toast(`Pedido ${order.code} guardado correctamente.`);
     state.modal = order;
     state.page = "orders";
+    state.orderTab = "list";
     await render();
   } catch (error) {
     toast(error.message, true);
@@ -577,12 +709,14 @@ async function createOrder(event) {
 
 async function createRider(event) {
   event.preventDefault();
+  const admin = state.user;
   const button = event.currentTarget.querySelector('[type="submit"]');
   button.disabled = true;
   try {
     const data = Object.fromEntries(new FormData(event.currentTarget));
-    const result = await (await api("/api/riders", { method: "POST", body: JSON.stringify(data) })).json();
-    state.riderPasswords[String(result.rider.id)] = data.password;
+    const { rider } = await (await api("/api/riders", { method: "POST", body: JSON.stringify(data) })).json();
+    if (state.user !== admin) return;
+    state.passwordDialog = { type: "credentials", rider, password: data.password };
     toast("Cuenta de motorizado creada correctamente.");
     await render();
   } catch (error) {
@@ -628,7 +762,6 @@ async function deleteRider(button) {
   button.disabled = true;
   try {
     const result = await (await api(`/api/riders/${button.dataset.id}`, { method: "DELETE" })).json();
-    delete state.riderPasswords[String(button.dataset.id)];
     if (String(state.paymentRiderId) === String(button.dataset.id)) {
       state.paymentRiderId = null;
       state.paymentHistory = [];
@@ -709,17 +842,22 @@ async function submitPasswordChange(event) {
     return;
   }
   button.disabled = true;
-  const isSelf = state.passwordDialog.type === "self";
+  const admin = state.user;
+  const { type, id } = state.passwordDialog;
+  const isSelf = type === "self";
   const body = {
     newPassword: data.newPassword,
     confirmPassword: data.confirmPassword,
     ...(isSelf ? { currentPassword: data.currentPassword } : {}),
   };
-  const url = isSelf ? "/api/account/password" : `/api/riders/${state.passwordDialog.id}/password`;
+  const url = isSelf ? "/api/account/password" : `/api/riders/${id}/password`;
   try {
     const result = await (await api(url, { method: "PATCH", body: JSON.stringify(body) })).json();
-    if (!isSelf) state.riderPasswords[String(state.passwordDialog.id)] = data.newPassword;
-    state.passwordDialog = null;
+    if (state.user !== admin) return;
+    const rider = isSelf ? null : state.riders.find((account) => String(account.id) === String(id));
+    state.passwordDialog = !isSelf && rider
+      ? { type: "credentials", rider, password: data.newPassword }
+      : null;
     toast(result.message);
     await render();
   } catch (error) {
@@ -813,11 +951,11 @@ async function logout() {
     await api("/api/logout", { method: "POST" });
     state.user = null;
     state.page = "home";
+    state.orderTab = "list";
     state.filters = {};
     state.modal = null;
     state.editingOrder = false;
     state.passwordDialog = null;
-    state.riderPasswords = {};
     state.ownPassword = null;
     state.riders = [];
     state.orders = [];

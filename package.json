@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "create-admin": "node scripts/create-admin.js",
+    "backup:postgres": "node scripts/backup-postgres.js",
     "test": "node --test"
   },
   "dependencies": {

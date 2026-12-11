@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import ExcelJS from "exceljs";
 import { openDatabase } from "./db.js";
-import { hashPassword, hashToken, verifyPassword } from "./security.js";
+import { decryptSessionPassword, encryptSessionPassword, hashPassword, hashToken, verifyPassword } from "./security.js";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -98,32 +98,34 @@ async function deliveredTotals(db, riderId, start, end) {
   };
 }
 
-async function lifetimeRiderBalances(db, riderId) {
-  const rows = await db.all(`
-    SELECT fee, payment_method FROM orders
-    WHERE rider_id = ? AND status = 'Entregado' AND delivered_at IS NOT NULL
-  `, [riderId]);
+function addDeliveredOrder(totals, order) {
+  const fee = toCents(order.fee);
+  const commission = Math.round(fee * 0.2);
+  const riderShare = fee - commission;
+  totals.earnings += riderShare;
+  if (order.payment_method === "Efectivo") totals.accrued += commission;
+  if (order.payment_method === "Yape") totals.yape += riderShare;
+  return totals;
+}
 
-  const balances = rows.reduce((totals, row) => {
-    const feeCents = toCents(row.fee);
-    const riderShare = feeCents - Math.round(feeCents * 0.2);
-    totals.earnings += riderShare;
-    if (row.payment_method === "Yape") totals.companyOwesRider += riderShare;
-    return totals;
-  }, { earnings: 0, companyOwesRider: 0 });
-
+function settlement(totals) {
+  const net = totals.yape + totals.paid - totals.accrued;
   return {
-    earningsTotal: fromCents(balances.earnings),
-    companyOwesRider: fromCents(balances.companyOwesRider),
+    earningsTotal: fromCents(totals.earnings),
+    companyOwesRider: fromCents(totals.yape),
+    accrued: fromCents(totals.accrued),
+    paid: fromCents(totals.paid),
+    due: fromCents(Math.max(0, -net)),
+    net: fromCents(net),
   };
 }
 
 async function companyBalance(db, riderId) {
   const [delivered, paid] = await Promise.all([
     db.all(`
-      SELECT fee FROM orders
+      SELECT fee, payment_method FROM orders
       WHERE rider_id = ? AND status = 'Entregado'
-        AND payment_method = 'Efectivo' AND delivered_at IS NOT NULL
+        AND delivered_at IS NOT NULL
     `, [riderId]),
     db.get(
       "SELECT COALESCE(SUM(amount), 0) AS total FROM rider_payments WHERE rider_id = ?",
@@ -131,15 +133,9 @@ async function companyBalance(db, riderId) {
     ),
   ]);
 
-  const accruedCents = delivered.reduce(
-    (sum, row) => sum + Math.round(toCents(row.fee) * 0.2), 0,
-  );
-  const paidCents = paid ? toCents(paid.total) : 0;
-  return {
-    accrued: fromCents(accruedCents),
-    paid: fromCents(paidCents),
-    due: fromCents(Math.max(0, accruedCents - paidCents)),
-  };
+  return settlement(delivered.reduce(addDeliveredOrder, {
+    earnings: 0, accrued: 0, yape: 0, paid: toCents(paid.total),
+  }));
 }
 
 async function riderSummary(db, riderId, month) {
@@ -147,13 +143,12 @@ async function riderSummary(db, riderId, month) {
   if (!monthRange) return { error: "Selecciona un mes válido (AAAA-MM)." };
 
   const todayRange = peruTodayRange();
-  const [ordersToday, ordersMonth, deliveredToday, deliveredMonth, lifetime, balance] =
+  const [ordersToday, ordersMonth, deliveredToday, deliveredMonth, balance] =
     await Promise.all([
       countOrders(db, riderId, todayRange.start, todayRange.end),
       countOrders(db, riderId, monthRange.start, monthRange.end),
       deliveredTotals(db, riderId, todayRange.start, todayRange.end),
       deliveredTotals(db, riderId, monthRange.start, monthRange.end),
-      lifetimeRiderBalances(db, riderId),
       companyBalance(db, riderId),
     ]);
 
@@ -163,16 +158,14 @@ async function riderSummary(db, riderId, month) {
     ordersMonth,
     deliveredToday: deliveredToday.deliveredOrders,
     deliveredMonth: deliveredMonth.deliveredOrders,
-    earningsTotal: lifetime.earningsTotal,
-    companyOwesRider: lifetime.companyOwesRider,
+    earningsTotal: balance.earningsTotal,
+    companyOwesRider: balance.companyOwesRider,
     companyToday: deliveredToday.companyCommission,
     companyMonth: deliveredMonth.companyCommission,
     companyAccrued: balance.accrued,
     companyPaid: balance.paid,
     companyDue: balance.due,
-    netCompanyBalance: fromCents(
-      toCents(lifetime.companyOwesRider) - toCents(balance.due),
-    ),
+    netCompanyBalance: balance.net,
   };
 }
 
@@ -203,11 +196,18 @@ function publicUser(user) {
 
 async function orderById(db, id, user) {
   const order = await db.get(`
-    SELECT o.*, u.name AS rider_name
+    SELECT o.*, u.name AS rider_name, u.role AS rider_role
     FROM orders o JOIN users u ON u.id = o.rider_id
     WHERE o.id = ? ${user.role === "rider" ? "AND o.rider_id = ?" : ""}
   `, user.role === "rider" ? [id, user.id] : [id]);
   return order;
+}
+
+function findOrderAssignee(db, riderId, adminId, currentAssigneeId = null) {
+  return db.get(`
+    SELECT id FROM users
+    WHERE id = ? AND (id = ? OR (active = TRUE AND (role = 'rider' OR id = ?)))
+  `, [riderId, currentAssigneeId, adminId]);
 }
 
 function validateOrder(body, requireRider) {
@@ -256,7 +256,7 @@ async function buildReport(db, user, month, requestedRiderId) {
 
   let riderId = null;
   let riderName = "General";
-  if (user.role === "rider") {
+  if (user.role === "rider" || String(requestedRiderId) === String(user.id)) {
     riderId = user.id;
     riderName = user.name;
   } else if (requestedRiderId) {
@@ -356,7 +356,8 @@ export function createApp({ db } = {}) {
       req.headers.cookie?.match(/(?:^|;\s*)fenix_session=([^;]+)/)?.[1];
     if (!token) return next();
 
-    const tokenHash = hashToken(decodeURIComponent(token));
+    const sessionToken = decodeURIComponent(token);
+    const tokenHash = hashToken(sessionToken);
     const session = await db.get(`
       SELECT s.expires_at, u.id, u.username, u.name, u.role, u.active, u.created_at
       FROM sessions s JOIN users u ON u.id = s.user_id
@@ -369,6 +370,7 @@ export function createApp({ db } = {}) {
     }
     req.user = session;
     req.sessionTokenHash = tokenHash;
+    req.sessionToken = sessionToken;
     next();
   });
 
@@ -452,40 +454,45 @@ export function createApp({ db } = {}) {
   });
 
   app.get("/api/riders", requireAdmin, async (req, res) => {
-    const riders = await db.all(
-      "SELECT id, username, name, active, created_at FROM users WHERE role = 'rider' ORDER BY name",
-    );
+    const passwordSession = req.query.includeAssignedPasswords === "true" ? req.sessionTokenHash : null;
+    if (passwordSession) res.set("Cache-Control", "no-store");
+    const riders = await db.all(`
+      SELECT id, username, name, active, created_at,
+        CASE WHEN password_session_hash = ? THEN session_password END AS session_password
+      FROM users WHERE role = 'rider' ORDER BY name
+    `, [passwordSession]);
     const payments = await db.all("SELECT rider_id, amount FROM rider_payments");
     const commissionOrders = await db.all(`
-      SELECT rider_id, fee FROM orders
-      WHERE status = 'Entregado' AND payment_method = 'Efectivo' AND delivered_at IS NOT NULL
+      SELECT rider_id, fee, payment_method FROM orders
+      WHERE status = 'Entregado' AND delivered_at IS NOT NULL
     `);
-    const balances = new Map(riders.map((rider) => [String(rider.id), { accrued: 0, paid: 0 }]));
+    const balances = new Map(riders.map((rider) => [
+      String(rider.id), { earnings: 0, accrued: 0, yape: 0, paid: 0 },
+    ]));
     for (const order of commissionOrders) {
       const balance = balances.get(String(order.rider_id));
-      balance.accrued += Math.round(toCents(order.fee) * 0.2);
+      if (balance) addDeliveredOrder(balance, order);
     }
     for (const payment of payments) {
       const balance = balances.get(String(payment.rider_id));
       if (balance) balance.paid += toCents(payment.amount);
     }
-    const result = riders.map((rider) => {
-      const balance = balances.get(String(rider.id));
+    const result = riders.map(({ session_password, ...rider }) => {
+      const balance = settlement(balances.get(String(rider.id)));
       return {
         ...rider,
         active: Boolean(rider.active),
-        company_accrued: fromCents(balance.accrued),
-        company_paid: fromCents(balance.paid),
-        company_due: fromCents(Math.max(0, balance.accrued - balance.paid)),
+        company_accrued: balance.accrued,
+        company_paid: balance.paid,
+        company_due: balance.due,
+        net_company_balance: balance.net,
+        ...(session_password ? { assignedPassword: decryptSessionPassword(session_password, req.sessionToken) } : {}),
       };
     });
     res.json({ riders: result });
   });
 
   app.get("/api/summary", requireAuth, async (req, res) => {
-    if (req.user.role !== "rider") {
-      return res.status(403).json({ error: "Este resumen es solo para motorizados." });
-    }
     const summary = await riderSummary(db, req.user.id, req.query.month);
     if (summary.error) return res.status(400).json({ error: summary.error });
     res.json({ summary });
@@ -550,9 +557,12 @@ export function createApp({ db } = {}) {
         return res.status(400).json({ error: "La contraseña debe tener entre 12 y 128 caracteres." });
       }
       const result = await db.run(`
-        INSERT INTO users (username, name, password_hash, role, created_at)
-        VALUES (?, ?, ?, 'rider', ?) RETURNING id
-      `, [username.trim(), name.trim(), await hashPassword(password), new Date().toISOString()]);
+        INSERT INTO users (username, name, password_hash, role, created_at, session_password, password_session_hash)
+        VALUES (?, ?, ?, 'rider', ?, ?, ?) RETURNING id
+      `, [
+        username.trim(), name.trim(), await hashPassword(password), new Date().toISOString(),
+        encryptSessionPassword(password, req.sessionToken), req.sessionTokenHash,
+      ]);
       const rider = await db.get(
         "SELECT id, username, name, active, created_at FROM users WHERE id = ?",
         [result.lastInsertRowid],
@@ -574,8 +584,11 @@ export function createApp({ db } = {}) {
         "SELECT id FROM users WHERE id = ? AND role = 'rider'", [req.params.id],
       );
       if (!rider) return res.status(404).json({ error: "No se encontró el motorizado." });
-      await db.run("UPDATE users SET password_hash = ? WHERE id = ? AND role = 'rider'",
-        [await hashPassword(req.body.newPassword), req.params.id]);
+      const password = req.body.newPassword;
+      await db.run(`
+        UPDATE users SET password_hash = ?, session_password = ?, password_session_hash = ?
+        WHERE id = ? AND role = 'rider'
+      `, [await hashPassword(password), encryptSessionPassword(password, req.sessionToken), req.sessionTokenHash, rider.id]);
       await db.run("DELETE FROM sessions WHERE user_id = ?", [req.params.id]);
       res.json({ message: "La contraseña del motorizado se actualizó y sus sesiones se cerraron." });
     } catch (error) {
@@ -652,7 +665,8 @@ export function createApp({ db } = {}) {
       params.push(req.query.riderId);
     }
     const orders = await db.all(`
-      SELECT o.*, u.name AS rider_name FROM orders o JOIN users u ON u.id = o.rider_id
+      SELECT o.*, u.name AS rider_name, u.role AS rider_role
+      FROM orders o JOIN users u ON u.id = o.rider_id
       ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
       ORDER BY o.created_at DESC, o.id DESC
     `, params);
@@ -663,9 +677,7 @@ export function createApp({ db } = {}) {
     const issue = validateOrder(req.body, true);
     if (issue) return res.status(400).json({ error: issue });
     const riderId = Number(req.body.riderId);
-    const rider = await db.get(
-      "SELECT id FROM users WHERE id = ? AND role = 'rider' AND active = TRUE", [riderId],
-    );
+    const rider = await findOrderAssignee(db, riderId, req.user.id);
     if (!rider) {
       return res.status(400).json({ error: "El motorizado seleccionado no existe o está desactivado." });
     }
@@ -714,10 +726,7 @@ export function createApp({ db } = {}) {
     if (!Number.isSafeInteger(riderId) || riderId < 1) {
       return res.status(400).json({ error: "Selecciona un motorizado responsable válido." });
     }
-    const rider = await db.get(`
-      SELECT id FROM users
-      WHERE id = ? AND role = 'rider' AND (active = TRUE OR id = ?)
-    `, [riderId, existing.rider_id]);
+    const rider = await findOrderAssignee(db, riderId, req.user.id, existing.rider_id);
     if (!rider) {
       return res.status(400).json({ error: "El motorizado seleccionado no existe o está desactivado." });
     }
@@ -756,9 +765,7 @@ export function createApp({ db } = {}) {
 
   app.patch("/api/orders/:id/assign", requireAdmin, async (req, res) => {
     const riderId = Number(req.body?.riderId);
-    const rider = await db.get(
-      "SELECT id FROM users WHERE id = ? AND role = 'rider' AND active = TRUE", [riderId],
-    );
+    const rider = await findOrderAssignee(db, riderId, req.user.id);
     if (!rider) {
       return res.status(400).json({ error: "El motorizado seleccionado no existe o está desactivado." });
     }
